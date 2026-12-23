@@ -1,0 +1,221 @@
+use serde_json::Value;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use winhance_power::Guid;
+pub use winhance_power::storage::reject_reparse_point;
+use winhance_power::storage::{read_preferences, write_json_atomic};
+
+#[derive(Default)]
+pub struct Preferences {
+    pub data: Value,
+    recovered: bool,
+}
+
+impl Preferences {
+    pub(crate) fn using_backup(&self) -> bool {
+        self.recovered
+    }
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let (bytes, recovered) = read_preferences(path)?;
+        let decode = |bytes: &[u8]| -> io::Result<Value> {
+            let data: Value = serde_json::from_slice(bytes)?;
+            let invalid = !data.is_object()
+                || ["SavedPowerValueProfilesV1", "DisplayRefreshProfilesV1"]
+                    .iter()
+                    .any(|key| {
+                        data.get(*key)
+                            .is_some_and(|v| !v.is_null() && !v.is_object())
+                    });
+            if invalid {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Formato inválido das preferências de energia",
+                ));
+            }
+            Ok(data)
+        };
+        match decode(&bytes) {
+            Ok(data) => Ok(Self { data, recovered }),
+            Err(error) if !recovered => {
+                let backup = path.with_extension("json.bak");
+                if !backup.is_file() {
+                    return Err(error);
+                }
+                let (saved, _) = read_preferences(&backup)?;
+                Ok(Self {
+                    data: decode(&saved)?,
+                    recovered: true,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn enabled(&self, key: &str) -> bool {
+        match &self.data[key] {
+            Value::Bool(value) => *value,
+            Value::Number(number) => number.as_f64().is_none_or(|value| value != 0.0),
+            Value::String(value) => {
+                !matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "0")
+            }
+            _ => true,
+        }
+    }
+
+    pub fn assigned(&self, target: Guid) -> bool {
+        self.data["TrayPowerPlanGuids"]
+            .as_array()
+            .is_some_and(|slots| {
+                slots
+                    .iter()
+                    .take(3)
+                    .filter_map(Value::as_str)
+                    .any(|value| value.parse::<Guid>() == Ok(target))
+            })
+    }
+
+    pub fn by_plan(&self, key: &str, plan: Guid) -> Option<&Value> {
+        self.data[key]
+            .as_object()?
+            .iter()
+            .find_map(|(id, entry)| (id.parse::<Guid>() == Ok(plan)).then_some(entry))
+    }
+
+    pub fn remember(path: &Path, plan: Guid) -> io::Result<()> {
+        // The resident hands ownership back before WinUI reopens, so the two
+        // preference writers cannot run together during a plan change.
+        let mut fresh = Self::read(path)?;
+        if !fresh.assigned(plan) {
+            return Err(io::Error::other(
+                "The plan shortcut was changed during activation.",
+            ));
+        }
+        if fresh.data["LastSelectedPowerPlanGuid"]
+            .as_str()
+            .and_then(|value| value.parse().ok())
+            == Some(plan)
+        {
+            return Ok(());
+        }
+        fresh.data["LastSelectedPowerPlanGuid"] = Value::String(plan.to_string());
+        fresh.write(path)
+    }
+
+    pub fn portuguese(&self) -> bool {
+        self.data["Language"]
+            .as_str()
+            .map_or_else(system_portuguese, |language| {
+                language.to_ascii_lowercase().starts_with("pt")
+            })
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
+        self.write_checked(path, || true)
+    }
+
+    pub(crate) fn write_checked(
+        &self,
+        path: &Path,
+        guard: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing settings directory"))?;
+        if let Some(parent) = directory.parent() {
+            reject_reparse_point(parent)?;
+        }
+        reject_reparse_point(directory)?;
+        fs::create_dir_all(directory)?;
+        let backup = if self.using_backup() {
+            temporary_name(path, "corrupt")
+        } else {
+            path.with_extension("json.bak")
+        };
+        let mut bytes = serde_json::to_vec_pretty(&self.data)?;
+        bytes.push(b'\n');
+        write_json_atomic(path, Some(&backup), &bytes, guard)
+    }
+}
+
+fn system_portuguese() -> bool {
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+    (unsafe { GetUserDefaultUILanguage() } & 0x03ff) == 0x16
+}
+
+fn temporary_name(path: &Path, kind: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    path.with_extension(format!(
+        "json.{kind}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> PathBuf {
+        let path = temporary_name(
+            &std::env::temp_dir().join("Winhance-Rust-Phase3-fixture"),
+            "test",
+        );
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn invalid_profile_container_recovers_and_preserves_backup() {
+        let dir = fixture();
+        let path = dir.join("UserPreferences.json");
+        let backup = path.with_extension("json.bak");
+        let valid = br#"{"Extra":42}"#;
+        fs::write(&backup, valid).unwrap();
+        fs::write(&path, br#"{"SavedPowerValueProfilesV1":[]}"#).unwrap();
+        let p = Preferences::read(&path).unwrap();
+        assert!(p.using_backup());
+        assert_eq!(p.data["Extra"], 42);
+        p.write(&path).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), valid);
+        assert!(!Preferences::read(&path).unwrap().using_backup());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remembers_selection_without_discarding_existing_preferences_or_backup() {
+        let root = fixture();
+        let path = root.join("UserPreferences.json");
+        let plan = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let old_json = format!(
+            r#"{{"TrayPowerPlanGuids":["{plan}"],"OtherSettings":{{"number":123456789012345678901234.56789}}}}"#
+        );
+        fs::write(&path, &old_json).unwrap();
+        Preferences::remember(&path, plan.parse().unwrap()).unwrap();
+
+        let updated = Preferences::read(&path).unwrap().data;
+        assert_eq!(updated["LastSelectedPowerPlanGuid"], plan);
+        assert_eq!(
+            updated["OtherSettings"]["number"].to_string(),
+            "123456789012345678901234.56789"
+        );
+        let backup = path.with_extension("json.bak");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), old_json);
+        fs::remove_file(backup).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_overwrite_unrecoverable_preferences() {
+        let root = fixture();
+        let path = root.join("UserPreferences.json");
+        fs::write(&path, "{broken").unwrap();
+        let plan = "381b4222-f694-41f0-9685-ff5bb260df2e".parse().unwrap();
+        assert!(Preferences::remember(&path, plan).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+}

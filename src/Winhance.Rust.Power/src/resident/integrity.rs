@@ -1,0 +1,86 @@
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
+    System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+};
+struct EditLock(HANDLE);
+impl Drop for EditLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+fn lock_edits() -> Result<EditLock, String> {
+    let handle = unsafe {
+        CreateMutexW(
+            std::ptr::null(),
+            0,
+            windows_sys::core::w!("Local\\WinhanceEnergyEditV1"),
+        )
+    };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if !matches!(
+        unsafe { WaitForSingleObject(handle, 500) },
+        WAIT_OBJECT_0 | WAIT_ABANDONED
+    ) {
+        unsafe {
+            CloseHandle(handle);
+        }
+        return Err("Outra alteração está em curso.".into());
+    }
+    Ok(EditLock(handle))
+}
+fn cpu_entries(prefs: &Preferences, plan: Guid, battery: bool) -> Result<Vec<Entry>, String> {
+    let Some(raw) = prefs.by_plan("SavedPowerValueProfilesV1", plan) else {
+        return Ok(vec![]);
+    };
+    let profile = Snapshot::deserialize(raw).map_err(|e| e.to_string())?;
+    let mut entries = validate(profile, plan)?;
+    let processor: Guid = "54533251-82be-4824-96c1-47b60b740d00".parse()?;
+    entries.retain(|e| e.key.subgroup == processor && (e.key.ac || battery));
+    Ok(entries)
+}
+fn reconcile(
+    io: &mut impl PowerIo,
+    plan: Guid,
+    entries: &[Entry],
+    verify_only: bool,
+) -> Result<bool, String> {
+    require_active(io, plan)?;
+    let mut drift = false;
+    for e in entries {
+        let v = read_back(io, plan, e)?;
+        if v != e.value {
+            if verify_only {
+                return Err(format!(
+                    "{} · {} voltou a {} (guardado {}). Consulte a comparação dos planos.",
+                    e.name,
+                    if e.key.ac { "AC" } else { "DC" },
+                    v,
+                    e.value
+                ));
+            }
+            drift = true;
+        }
+    }
+    if drift {
+        apply(io, plan, entries, true)?;
+    }
+    Ok(drift)
+}
+pub fn audit(path: &Path, id: &str, verify: bool) -> Result<bool, String> {
+    let _guard = lock_edits()?;
+    let plan: Guid = id.parse()?;
+    if active_scheme() != Ok(plan) {
+        return Ok(false);
+    }
+    let prefs = Preferences::read(path).map_err(|e| e.to_string())?;
+    if !prefs.enabled("ReapplySavedPowerValues") || prefs.using_backup() {
+        return Ok(false);
+    }
+    let entries = cpu_entries(&prefs, plan, has_battery())?;
+    reconcile(&mut WindowsPower, plan, &entries, verify)
+}

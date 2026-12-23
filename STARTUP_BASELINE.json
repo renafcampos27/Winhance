@@ -1,0 +1,17 @@
+{
+  "Date": "2026-10-19",
+  "Source": "Previously captured installed startup trace, before the performance changes",
+  "FirstManagedLog": "17:47:14.856",
+  "HostBuildStart": "17:47:16.030",
+  "HostBuildEnd": "17:47:16.840",
+  "LoggingSetupStart": "17:47:16.843",
+  "LoggingSetupEnd": "17:47:17.455",
+  "WindowConstructorStart": "17:47:17.698",
+  "OverlayHidden": "17:47:19.305",
+  "FirstManagedLogToOverlayMilliseconds": 4449,
+  "HostBuildMilliseconds": 810,
+  "LoggingSetupIncludingDiagnosticsMilliseconds": 612,
+  "InstalledAssemblySHA256": "561236FE03E32A64BB34E61FBB258BD9F4A5A801D85521917715E6200F33D7DB",
+  "PostChangeRuntimeMilliseconds": null,
+  "InstalledApplicationReplaced": false
+}

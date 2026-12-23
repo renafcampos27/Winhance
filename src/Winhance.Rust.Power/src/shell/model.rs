@@ -1,0 +1,190 @@
+//! What Windows and the saved preferences say right now.
+use crate::automation::Config;
+use crate::editor::Setting;
+use crate::{catalog, options, power, preferences::Preferences};
+use std::collections::HashMap;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use winhance_power::{Guid, active_scheme, display, visit_plans};
+
+type Saved = HashMap<(String, bool), u32>;
+
+#[derive(Clone)]
+pub struct Plan {
+    pub id: Guid,
+    pub name: String,
+    pub min: [Option<u32>; 2],
+    pub max: [Option<u32>; 2],
+    /// Processor settings whose Windows value differs from the saved one.
+    pub drift: Vec<String>,
+    pub has_profile: bool,
+    pub rates: Vec<(String, u32)>,
+}
+#[derive(Clone)]
+pub struct Screen {
+    pub id: String,
+    pub name: String,
+    pub size: (u32, u32),
+    pub hertz: u32,
+    pub rates: Vec<u32>,
+}
+pub struct Snapshot {
+    pub active: Option<Guid>,
+    pub plans: Vec<Plan>,
+    /// The plan shown on the Energia and Processador pages.
+    pub editing: Option<Guid>,
+    pub settings: Vec<Setting>,
+    pub saved: Saved,
+    pub screens: Vec<Screen>,
+    pub battery: bool,
+    pub source: String,
+    pub prefs: Preferences,
+    pub rules: Result<Config, String>,
+}
+
+/// Saved values that Windows no longer has, as text for each side.
+pub fn difference(setting: &Setting, saved: &Saved) -> Option<String> {
+    let mut parts = Vec::new();
+    for (ac, name) in [(true, "corrente"), (false, "bateria")] {
+        let current = setting.side(ac);
+        if let Some(&old) = saved.get(&(setting.id.to_owned(), ac))
+            && current.is_some_and(|now| now != old)
+        {
+            parts.push(format!("{} ({name})", setting.label(Some(old))));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" e "))
+}
+
+fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan {
+    let saved = power::saved(prefs, id).unwrap_or_default();
+    let mut plan = Plan {
+        id,
+        name,
+        min: [None; 2],
+        max: [None; 2],
+        drift: vec![],
+        has_profile: !saved.is_empty(),
+        rates: options::saved_rates(prefs, id),
+    };
+    for entry in catalog::all().iter().filter(|entry| entry.processor()) {
+        let Some(setting) = power::read_setting(id, entry, battery) else {
+            continue;
+        };
+        match setting.id {
+            "processor-min-state" => plan.min = [setting.ac, setting.dc],
+            "processor-max-state" => plan.max = [setting.ac, setting.dc],
+            _ => {}
+        }
+        if difference(&setting, &saved).is_some() {
+            plan.drift.push(setting.title.to_owned());
+        }
+    }
+    plan
+}
+
+fn read_screens() -> Vec<Screen> {
+    display::screens()
+        .into_iter()
+        .map(|screen| Screen {
+            rates: crate::display::rates(&screen.monitor)
+                .map(|(_, rates)| rates)
+                .unwrap_or_default(),
+            id: screen.monitor,
+            name: screen.label,
+            size: (screen.mode.dmPelsWidth, screen.mode.dmPelsHeight),
+            hertz: screen.mode.dmDisplayFrequency,
+        })
+        .collect()
+}
+
+fn power_source() -> String {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return String::new();
+    }
+    let state = match status.ACLineStatus {
+        1 => "Ligado à corrente",
+        0 => "Na bateria",
+        _ => return String::new(),
+    };
+    if status.BatteryLifePercent <= 100 {
+        format!("{state} · Bateria a {}%", status.BatteryLifePercent)
+    } else {
+        state.into()
+    }
+}
+
+impl Snapshot {
+    /// Screens are slow to list, so callers pass the known ones when they can.
+    pub fn capture(editing: Option<Guid>, screens: Option<Vec<Screen>>) -> Self {
+        let prefs = options::read_prefs();
+        let battery = power::battery_present();
+        let active = active_scheme().ok();
+        let mut names = Vec::new();
+        visit_plans(|id, name, _| {
+            let name = if name.is_empty() {
+                id.to_string()
+            } else {
+                String::from_utf16_lossy(name)
+            };
+            names.push((*id, name));
+            true
+        });
+        names.sort_by_key(|(id, _)| Some(*id) != active);
+        let editing = editing
+            .filter(|id| names.iter().any(|(known, _)| known == id))
+            .or(active);
+        let plans = names
+            .into_iter()
+            .map(|(id, name)| read_plan(id, name, &prefs, battery))
+            .collect();
+        Self {
+            active,
+            plans,
+            editing,
+            settings: editing.map(power::fields).unwrap_or_default(),
+            saved: editing
+                .and_then(|id| power::saved(&prefs, id).ok())
+                .unwrap_or_default(),
+            screens: screens.unwrap_or_else(read_screens),
+            battery,
+            source: power_source(),
+            rules: Config::read(&prefs.data),
+            prefs,
+        }
+    }
+    pub fn plan(&self, id: Guid) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.id == id)
+    }
+    pub fn plan_name(&self, id: Option<&str>) -> Option<String> {
+        let id: Guid = id?.parse().ok()?;
+        Some(
+            self.plan(id)
+                .map_or_else(|| "Plano em falta".into(), |plan| plan.name.clone()),
+        )
+    }
+}
+
+#[test]
+fn difference_names_only_the_side_that_changed() {
+    let setting = Setting {
+        id: "processor-min-state",
+        title: "CPU",
+        ac: Some(5),
+        dc: Some(0),
+        modes: vec![],
+    };
+    let saved = |ac, dc| {
+        HashMap::from([
+            ((setting.id.to_owned(), true), ac),
+            ((setting.id.to_owned(), false), dc),
+        ])
+    };
+    assert_eq!(difference(&setting, &saved(0, 0)).unwrap(), "0% (corrente)");
+    assert_eq!(
+        difference(&setting, &saved(0, 10)).unwrap(),
+        "0% (corrente) e 10% (bateria)"
+    );
+    assert_eq!(difference(&setting, &saved(5, 0)), None);
+    assert_eq!(difference(&setting, &HashMap::new()), None);
+}

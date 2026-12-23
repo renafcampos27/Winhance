@@ -1,0 +1,571 @@
+{
+  "Date": "2026-10-19",
+  "BaselineCommit": "a9400ca",
+  "TestRuns": [
+    {
+      "Report": "tests/Winhance.Core.Tests/TestResults/audit-core.trx",
+      "Total": 169,
+      "Passed": 169,
+      "Failed": 0,
+      "NotExecuted": 0
+    },
+    {
+      "Report": "tests/Winhance.Infrastructure.Tests/TestResults/audit-infrastructure.trx",
+      "Total": 271,
+      "Passed": 271,
+      "Failed": 0,
+      "NotExecuted": 0
+    },
+    {
+      "Report": "TestResults/audit-ui.trx",
+      "Total": 201,
+      "Passed": 201,
+      "Failed": 0,
+      "NotExecuted": 0
+    }
+  ],
+  "BuildConfigurations": [
+    "Debug",
+    "Release"
+  ],
+  "WindowsSdkMetadata": "10.0.26100.0",
+  "Artifacts": [
+    {
+      "Path": "src/Winhance.UI/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Winhance.exe",
+      "SHA256": "04C46DD1BD73246B2C95C57BFA38BBEFC6A597323F818B100B736430DE2F1181"
+    },
+    {
+      "Path": "src/Winhance.UI/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Winhance.dll",
+      "SHA256": "2D288357BE2CCE48CB56F3E7607194D0CA243EA993FFD34224811D66426254FA"
+    },
+    {
+      "Path": "src/Winhance.UI/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Winhance.Core.dll",
+      "SHA256": "A2686EA99B11257C6F44FF631CF2F3947708420120DE5374A8719AE34DB81958"
+    },
+    {
+      "Path": "src/Winhance.UI/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Winhance.Infrastructure.dll",
+      "SHA256": "7F04AEF24FAF0195D23967AC12C0220C5A5507F83DEC3235BFB7F440676C04CB"
+    }
+  ],
+  "Installed": false,
+  "AutostartActivated": false,
+  "PhysicalWindowsValidation": false,
+  "InstallerCompiled": false,
+  "TrayPowerPlanValidation": {
+    "Report": "tests/Winhance.Infrastructure.Tests/TestResults/tray-power-plans.trx",
+    "Total": 52,
+    "Passed": 52,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "NewServiceTests": 18,
+    "Build": "Release",
+    "RealPlanChanged": false,
+    "ExplorerMenuVisuallyTested": false
+  },
+  "StartupPerformanceValidation": {
+    "Baseline": "STARTUP_BASELINE.json",
+    "TestRuns": [
+      {
+        "Report": "tests/Winhance.Core.Tests/TestResults/startup-core.trx",
+        "Total": 25,
+        "Passed": 25,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/startup-infrastructure.trx",
+        "Total": 64,
+        "Passed": 64,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/startup-ui.trx",
+        "Total": 191,
+        "Passed": 191,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "TotalPassed": 280,
+    "NewTests": 15,
+    "ReleaseBuilt": true,
+    "NewRuntimeMeasured": false,
+    "InstalledUpdated": false
+  },
+  "ResidentPowerAndResponsivenessValidation": {
+    "ValidatedAt": "2026-10-19T17:13:45.919710+00:00",
+    "TestRuns": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/resident-infrastructure.trx",
+        "Total": 150,
+        "Passed": 150,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/resident-ui.trx",
+        "Total": 211,
+        "Passed": 211,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "TotalPassed": 361,
+    "NewTests": 24,
+    "ReleaseBuilt": true,
+    "BuildLog": "resident-release-build.log",
+    "SchedulerXmlAcceptedByWindowsComInMemory": true,
+    "RealTaskRegisteredForTesting": false,
+    "RealPlanChanged": false,
+    "RealStartupChanged": false,
+    "InstalledUpdated": false,
+    "InstalledAssemblySHA256": "561236FE03E32A64BB34E61FBB258BD9F4A5A801D85521917715E6200F33D7DB",
+    "ObservedInstalledTaskPriority": 7,
+    "NewTaskPriority": 4,
+    "RuntimeResponsivenessMeasured": false,
+    "WindowsStartupEntryVisuallyVerified": false,
+    "RealSignInTested": false
+  },
+  "InstalledOnlyPowerPlanSelectionValidation": {
+    "ValidatedAt": "2026-10-19T17:21:06.892535+00:00",
+    "Report": "tests/Winhance.Infrastructure.Tests/TestResults/installed-power-plans.trx",
+    "Total": 58,
+    "Passed": 58,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "ReleaseBuilt": true,
+    "InstalledUpdated": false,
+    "RealPowerPlansChanged": false,
+    "UiVisuallyTested": false
+  },
+  "PowerValuesSaveAndApplyValidation": {
+    "Date": "2026-10-29",
+    "TestRuns": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/power-save-infrastructure.trx",
+        "Total": 102,
+        "Passed": 102,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/power-save-ui.trx",
+        "Total": 253,
+        "Passed": 253,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "TotalPassed": 355,
+    "NewCases": 26,
+    "ReleaseBuilt": true,
+    "BuildLog": "power-save-release-build.log",
+    "InstalledUpdated": false,
+    "RealPowerPlanChanged": false,
+    "RealStartupChanged": false,
+    "UiVisuallyTested": false,
+    "NativeHardwarePolicyTested": false,
+    "PersistenceFormat": "SavedPowerValueProfilesV1 in user preferences; raw native values per scheme GUID",
+    "StoredSnapshotJsonRoundTripTested": true,
+    "PerPlanIsolationTested": true,
+    "ReadBackAfterActivationTested": true,
+    "FailedRollbackReportingTested": true,
+    "InstalledBeforeSHA256": "3E7837FD3D109B54C0C6FE0EA7C48CF13C54258F935A5AD8F5255C61AA527D87"
+  },
+  "PowerSaveOverflowFixValidation": {
+    "Date": "2026-10-29",
+    "Cause": "32-bit conversion of the disk timeout maximum metadata bound (int.MaxValue minutes * 60) overflowed even for normal requested values.",
+    "ReproductionReport": "tests/Winhance.Infrastructure.Tests/TestResults/power-save-overflow-reproduction.trx",
+    "ExpectedPreFixFailures": 3,
+    "Report": "tests/Winhance.Infrastructure.Tests/TestResults/power-save-overflow-fix.trx",
+    "Total": 107,
+    "Passed": 107,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "NewCases": 5,
+    "CompleteCatalogIncluding35PercentTested": true,
+    "ReleaseBuilt": true,
+    "BuildLog": "power-overflow-release-build.log",
+    "InstalledUpdated": false,
+    "RealPowerPlansChanged": false,
+    "UiChanged": false,
+    "RealSaveButtonTested": false,
+    "InstalledBeforeInfrastructureSHA256": "5E1BBFC89AC9A95D8C3D20B38A8E4B23E004DEEA970A48AB8C2960FD947F6C18"
+  },
+  "PowerDraftZeroAndProgressValidation": {
+    "Date": "2026-10-29",
+    "TestRuns": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/power-draft-infrastructure.trx",
+        "Total": 108,
+        "Passed": 108,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/power-draft-ui.trx",
+        "Total": 254,
+        "Passed": 254,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "TotalPassed": 362,
+    "NewCases": 2,
+    "ReleaseBuilt": true,
+    "BuildLog": "power-draft-release-build.log",
+    "StagedZeroNotOverwrittenByOldNativeStateTested": true,
+    "JsonSaveRecreationReapplyZeroTested": true,
+    "TerminalProgressReportedTested": true,
+    "RealPowerPlansChanged": false,
+    "InstalledUpdated": false,
+    "PhysicalUiAcceptanceTested": false,
+    "SaveRuntimeMeasured": false
+  },
+  "AutomaticPowerSaveValidation": {
+    "Date": "2026-10-29",
+    "TestRuns": [
+      {
+        "Report": "TestResults/power-autosave-infrastructure.trx",
+        "Total": 108,
+        "Passed": 108,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/power-autosave-ui.trx",
+        "Total": 256,
+        "Passed": 256,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "TotalPassed": 364,
+    "NewCases": 2,
+    "ReleaseBuilt": true,
+    "BuildLog": "power-autosave-release-final.log",
+    "VersionedDraftAcknowledgementTested": true,
+    "PendingSaveCloseWaitTested": true,
+    "InstalledUpdated": false,
+    "RealPowerPlansChanged": false,
+    "PhysicalUiAcceptanceTested": false
+  },
+  "PowerZeroNumericBindingValidation": {
+    "Date": "2026-10-29",
+    "Report": "TestResults/power-zero-binding-ui.trx",
+    "Total": 225,
+    "Passed": 225,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "NewCases": 2,
+    "ReleaseBuilt": true,
+    "BuildLog": "power-zero-binding-release.log",
+    "RealWindowsRead": {
+      "SchemeGuid": "c51adc05-52c5-4ab1-ba65-74dde71bf717",
+      "ProcessorMinimumAC": 5,
+      "ProcessorMinimumDC": 5,
+      "AdvertisedMinimum": 0,
+      "AdvertisedMaximum": 100
+    },
+    "RealSavedProfileRead": {
+      "ProcessorMinimumAC": 5,
+      "ProcessorMinimumDC": 5
+    },
+    "InstalledMatchedPreviousBuild": true,
+    "GeneratedTwoWaySetterInspected": true,
+    "RealZeroWriteTested": false,
+    "RealEditorSaveTested": false,
+    "InstalledUpdated": false,
+    "RealPowerPlansChanged": false
+  },
+  "ConfigurationExportDialogValidation": {
+    "Date": "2026-10-29",
+    "Report": "TestResults/backup-export-ui.trx",
+    "UI": 42,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "NewCases": 4,
+    "BuildLog": "backup-export-release.log",
+    "ReleaseBuilt": true,
+    "UpdatePackage": "%USERPROFILE%/Downloads/Atualizar_Winhance_Exportacao_20261029",
+    "PayloadFileCount": 735,
+    "FullPayloadChecksumCheckPassed": true,
+    "NativeSaveWindowVisuallyTested": false,
+    "InstalledUpdatedByAgent": false,
+    "UpdaterSyntheticChecksPassed": 3,
+    "UpdaterChecks": [
+      "Multiple valid checksums accepted on Windows PowerShell 5",
+      "Changed second file rejected",
+      "Path outside payload rejected"
+    ],
+    "UpdaterElevationAndCopyTested": false,
+    "PreferencesBackup": "%USERPROFILE%/Downloads/Backup_Winhance_Dados_20261029_210827.zip",
+    "PreferencesBackupZipReadVerified": true,
+    "NativePowerSchemeBackupCreatedByAgent": false,
+    "NativePowerSchemeExportError": "0x522: non-elevated process lacks required privilege",
+    "RealWindowsReadDuringWork": {
+      "ProcessorMinimumAC": 0,
+      "ProcessorMinimumDC": 0
+    },
+    "InstalledBeforeFixMatchesPreviousNumericBindingBuild": true,
+    "InstalledBeforeFixUiSHA256": "35912718AC33CF3FBE666BF713EF71C82C0C7265D976DB187439B71FD152B502"
+  },
+  "DisplayRefreshValidation": {
+    "Date": "2026-11-07",
+    "Reports": [
+      {
+        "Report": "TestResults/display-refresh-power-regression.trx",
+        "Total": 93,
+        "Passed": 93,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/display-refresh-ui.trx",
+        "Total": 157,
+        "Passed": 157,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "NewCases": 25,
+    "BuildLogs": [
+      "display-refresh-ui-final-build.log",
+      "display-refresh-release.log"
+    ],
+    "ReleaseBuilt": true,
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Hz_20261107",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "NativeNotificationRegistrationTestedWithMockedDisplayService": true,
+    "ActualPowerPlanSwitchTested": false,
+    "ActualRefreshRateChangeTested": false,
+    "ActualPreferencesChangedByAgent": false,
+    "InstalledByAgent": false,
+    "InstalledUiAcceptanceTested": false,
+    "RealReadOnlyMonitorObservation": {
+      "Monitors": 1,
+      "Width": 1920,
+      "Height": 1080,
+      "CurrentHz": 60,
+      "SupportedHz": [
+        60,
+        144
+      ]
+    },
+    "PreviousDirtyChangesPreserved": true,
+    "Notes": [
+      "93 infrastructure tests include the 23 new display service/native tests; do not add overlapping totals.",
+      "The native display change and rollback paths were exercised only with fakes.",
+      "Windows notification registration and native monitor enumeration were read-only checks.",
+      "Existing dependency vulnerability warnings remain."
+    ]
+  },
+  "DisplayRefreshLayoutValidation": {
+    "Date": "2026-11-07",
+    "Report": "TestResults/hz-ui-simple-release.trx",
+    "Total": 39,
+    "Passed": 39,
+    "Failed": 0,
+    "NotExecuted": 0,
+    "NewTestsAdded": 0,
+    "ReleaseBuilt": true,
+    "BuildLog": "hz-ui-simple-release-build.log",
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Hz_Simples_20261107",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "LayoutVisuallyTestedInInstalledApp": false,
+    "InstalledByAgent": false,
+    "NativeRefreshRatesChangedByAgent": false,
+    "UserPreferencesChangedByAgent": false,
+    "Reviewed": [
+      "Select one installed plan to edit; default to active and preserve selection by GUID.",
+      "One monitor card at a time per selected plan; direct radio choices for up to five options.",
+      "Long frequency lists retain a compact combo box.",
+      "Initialization and identical selections do not save; unavailable saved rates remain visible.",
+      "Saved profiles and native application service are unchanged."
+    ],
+    "Notes": [
+      "Existing tests cover the power view model, notification monitor and startup/shutdown integration.",
+      "These tests do not constitute visual acceptance of the new layout.",
+      "Existing dependency warnings remain."
+    ]
+  },
+  "DisplayRefreshWithoutUnchangedValidation": {
+    "Date": "2026-11-07",
+    "ReleaseBuilt": true,
+    "BuildLog": "hz-remove-unchanged-release.log",
+    "RemovedOptionAndUnusedTextKeysChecked": true,
+    "NumericOnlyChoicesChecked": true,
+    "UnconfiguredPlanAssignsNoDefault": true,
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Hz_Simples_20261107",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "NewTestsAdded": 0,
+    "TestsRerun": false,
+    "Validation": "Small UI option removal: Release build, source and locale checks, complete package checksum validation.",
+    "InstalledByAgent": false,
+    "VisualAcceptanceTested": false,
+    "NativeHzOrUserPreferencesChangedByAgent": false
+  },
+  "DisplayRefreshStartupReconciliationValidation": {
+    "Date": "2026-11-08",
+    "Reports": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/hz-startup-infrastructure.trx",
+        "Total": 95,
+        "Passed": 95,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/hz-startup-ui.trx",
+        "Total": 41,
+        "Passed": 41,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "NewCases": 4,
+    "ReleaseBuilt": true,
+    "BuildLog": "hz-startup-release-build.log",
+    "InitialInstalledUiMatchedPreviousBuild": true,
+    "InitialInstalledUiSHA256": "D37B83641DD1F170E16D1F64CCDE7909A65FBA68354C6A8F439344F3B003CDF4",
+    "ActiveScheme": "c51adc05-52c5-4ab1-ba65-74dde71bf717",
+    "SavedRate": 60,
+    "StartupLogReadRate": 60,
+    "ObservedBeforePhysicalTest": {
+      "GdiHz": 144,
+      "PhysicalSignalHz": 144.0034,
+      "Width": 1920,
+      "Height": 1080
+    },
+    "ActualSavedRateAppliedByAgent": true,
+    "ObservedAfterPhysicalTest": {
+      "GdiHz": 60,
+      "PhysicalSignalHz": 60.019,
+      "Width": 1920,
+      "Height": 1080
+    },
+    "PhysicalSignalCheckedUsingQueryDisplayConfig": true,
+    "UserPreferencesModifiedByAgent": false,
+    "PowerSchemeChangedByAgent": false,
+    "StartupCheckSeconds": [
+      5,
+      15,
+      25
+    ],
+    "ReconciliationIntervalSeconds": 10,
+    "StableChecksEnumerateCapabilities": false,
+    "StableChecksWriteDisplayModes": false,
+    "NoReconciliationTaskWithoutProfiles": true,
+    "TimerStoppedOnDispose": true,
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Hz_Arranque_20261108",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "InstalledByAgent": false,
+    "NewVersionActualRebootTested": false,
+    "EvidenceDirectory": "artifacts/hz-startup-diagnosis",
+    "Notes": [
+      "The process responsible for the later refresh rate change was not identified.",
+      "The physical test ran the compiled native service in a guarded local helper using the existing saved 60 Hz preference.",
+      "Scheduled reconciliation was validated using a manual clock and simulated driver overrides.",
+      "A new reboot after installing the patched app remains untested.",
+      "Existing dependency vulnerability warnings remain."
+    ]
+  },
+  "DisplayRefreshConfirmOnceValidation": {
+    "Date": "2026-11-08",
+    "Reports": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/hz-confirm-once-infrastructure.trx",
+        "Total": 95,
+        "Passed": 95,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/hz-confirm-once-ui.trx",
+        "Total": 47,
+        "Passed": 47,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "CoordinatorCases": 10,
+    "ReleaseBuilt": true,
+    "BuildLog": "hz-confirm-once-release-build.log",
+    "NoPeriodicTimer": true,
+    "StopOnFirstConfirmation": true,
+    "SavedConfirmationCancelsPendingCycleWithoutAnotherBackgroundRead": true,
+    "SamePlanNotificationsDeduplicated": true,
+    "DisplayChangeSubscriptionRemoved": true,
+    "OldCompletionsCannotConfirmNewerCycles": true,
+    "StartupFirstCheckSeconds": 5,
+    "MaxAttemptsPerCycle": 3,
+    "RetryDelaysSeconds": [
+      5,
+      10
+    ],
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Hz_Pontual_20261108",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "NativeRefreshRatesWrittenByAgent": false,
+    "UserPreferencesModifiedByAgent": false,
+    "InstalledByAgent": false,
+    "NewVersionActualRebootTested": false,
+    "Notes": [
+      "Replaces the periodic reconciliation policy at the user request.",
+      "Explicit UI presentation/refresh still performs the reads requested by the user.",
+      "The stop-after-confirmation behavior is covered by manual-clock tests including a later external rate change.",
+      "An already executing Windows operation is allowed to complete; its stale completion cannot restart or finish another cycle.",
+      "Existing dependency warnings remain."
+    ]
+  },
+  "ApplicationSelfUpdateRemovalValidation": {
+    "Date": "2026-11-14",
+    "Reports": [
+      {
+        "Report": "tests/Winhance.Infrastructure.Tests/TestResults/no-app-updates-infrastructure.trx",
+        "Total": 75,
+        "Passed": 75,
+        "Failed": 0,
+        "NotExecuted": 0
+      },
+      {
+        "Report": "TestResults/no-app-updates-ui.trx",
+        "Total": 133,
+        "Passed": 133,
+        "Failed": 0,
+        "NotExecuted": 0
+      }
+    ],
+    "ReleaseBuilt": true,
+    "BuildLog": "artifacts/no-app-updates-20261114/release-build.log",
+    "BuildSdk": "10.0.114",
+    "BundledRuntimeVersion": "10.0.14",
+    "MenuOptionRemoved": true,
+    "StartupCheckRemoved": true,
+    "UpdateViewModelAndRegistrationRemoved": true,
+    "DownloadAndInstallerLaunchCodeRemoved": true,
+    "UpdaterSymbolsAbsentFromBuiltAssemblies": true,
+    "LocalVersionMetadataRetained": true,
+    "Package": "%USERPROFILE%\\Downloads\\Atualizar_Winhance_Sem_Atualizacoes_20261114",
+    "PayloadFiles": 735,
+    "PayloadChecksumVerified": true,
+    "InstalledByAgent": false,
+    "GuiAcceptancePerformed": false,
+    "WindowsUpdateConfigurationChanged": false,
+    "NativePowerOrRefreshSettingsWrittenByAgent": false,
+    "UserPreferencesModifiedByAgent": false,
+    "Notes": [
+      "Removed the self-update API rather than retaining a hidden or disabled UI command.",
+      "Local bundled removal-script maintenance is unrelated to downloading application updates and was preserved.",
+      "The machine now has SDK 11 globally; an isolated Microsoft SDK 10.0.114 was SHA512-verified and used without changing the project SDK pin.",
+      "The bundled runtime remains 10.0.14, matching the previous prepared and installed app.",
+      "The package script checked that removed update symbols are absent from the final application assemblies.",
+      "Existing dependency warnings remain. Installing and visually checking the new build are still pending."
+    ]
+  }
+}

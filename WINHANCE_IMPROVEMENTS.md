@@ -1,0 +1,322 @@
+# Winhance improvement plan
+
+Recorded on 13 December 2026 for [renafcampos27/Winhance](https://github.com/renafcampos27/Winhance). The numbers follow the original review. Phase 1 starts with display recognition. Points 2, 3, 4, 5, 7 and 8 follow in stages. Point 6, automatic switching based on charger, battery level or games, is outside this plan.
+
+## 1. Recognise displays and recover saved refresh rates
+
+The 12 December review found two paths for the CMN1521 panel. Balanced referenced both paths at 144 Hz. High performance referenced the older path at 144 Hz and Power saver referenced it at 60 Hz. Windows reported one connected display. These numbers describe the observed profiles. Every PC must use its own saved values and supported modes.
+
+- Use the exact monitor identity first. Recover changed paths using reliable hardware evidence and consolidate equivalent entries. Keep ambiguous displays and conflicting values separate.
+- Use the same rules in the Energy editor, when saving, at sign-in and in the Rust tray process. Preserve per-plan choices, unrelated preferences, disconnected external monitors and legacy backups.
+- Verify the active plan and requested rate. Stop automatic readings after success. Bound retries during startup and handle reconnection through events. Respect the user's preference against continuous polling.
+- Test changed paths, multiple and identical displays, incompatible modes, conflicts, failed writes, plan changes and repeated loads. Check a copy of the real profiles. Record hardware checks separately.
+
+## 2. Fix layout errors and improve responsiveness
+
+One session on 12 December recorded a WinUI layout cycle shortly after display settings were edited. The triggering control still needs to be identified.
+
+- Reproduce resizing, scrolling, saving, changing plans and navigating away. Record first usable frame, time to open Energy, edit latency and query counts before and after each change.
+- Defer unrelated work, reuse recent plan data, update only affected rows and avoid redundant layout work. Coalesce successive numeric edits while flushing the final value on focus loss, plan change and close.
+- Cache unsupported Windows features appropriately and handle missing scheduled tasks without repeated warnings. Verify refresh after genuine changes.
+
+## 3. Continue the Rust migration
+
+The previous roadmap used Rust stages 6–11. Keep those internal stages distinct from this plan's numbering. On 12 December the resident used about 3 MB private memory and 17.2 MB working set, with 0.36 s of CPU time over roughly 163 minutes. Measure each new build under equivalent conditions.
+
+1. Complete the power and display operations shared by WinUI and the tray.
+2. Move Windows settings reads and writes in measured batches.
+3. Migrate configuration, backups and restoration with round-trip tests on older files.
+4. Evaluate native service and scheduled task queries.
+5. Evaluate application inventory and management.
+6. Compare native interface options against WinUI for usability, accessibility, speed and resource use before committing to a rewrite.
+
+Require parity tests and a measured benefit for each performance change. Keep the existing single-window workflow, translated labels and preference compatibility.
+
+## 4. Verify power profiles
+
+- Show saved and Windows values for AC and battery separately, including CPU minimum and maximum, boost, EPP and display frequency. Distinguish confirmed, pending and rejected settings.
+- Verify after edits, sign-in and plan selection. Retry transient failures within limits. Stop after confirmation and report the exact setting if Windows rejects it.
+- Test 0%, 5% and 10% minimum CPU values, rapid edits, a plan switch during a write, unsupported options, rollback and reopening the app. Preserve the final user choice.
+
+## 5. Improve the tray menu
+
+- Show the three user-selected installed plans, active plan, saved Hz and last confirmation state. Provide direct access to Energy, the main window and Exit.
+- Use green for Power saver, blue for Balanced and orange for High performance, with text and an active marker for accessibility. Handle custom plans without guessing from their names.
+- Use the last confirmed state for the tooltip, notify on failures and avoid periodic reads. Check keyboard navigation, Explorer restart and transfer between the resident and the main window.
+
+## 7. Improve updates and installation
+
+- Keep the independent Winhance (renafcampos27) installer identity and the fork's [Releases](https://github.com/renafcampos27/Winhance/releases) as the download source. Preserve the existing choice to disable background update checks.
+- Use one version source, generate SHA-256 checksums, preserve preferences, back up before upgrades and recover from interrupted installation. Replace broad directory deletion with removal of files owned by the installer.
+- Validate fresh installs, upgrades, uninstallation and WinGet identification on isolated machines. Treat publishing releases and submitting a distinct WinGet package as separate external actions requiring approval.
+
+## 8. Additional improvements
+
+- First, add configuration backup before updates, individual setting recovery, export of all power profiles, unsupported CPU setting detection and a simpler Energy page.
+- Then evaluate compact layout, log rotation, unused dependencies and resources, faster search and optional keyboard shortcuts.
+- Verify export and import on a second hardware configuration. Preserve existing settings when a target device or capability is missing.
+
+## Delivery record
+
+### Phase 1 · 13 December 2026
+
+The WinUI editor and Rust resident now use the same Rust function to check a changed panel path against Windows. Exact matches take priority. Recovery requires one active display of that model, a built-in connection, the same parent and output UID, and a change limited to the numeric instance segment. The new path must also be present in the independently controllable display list. An unavailable native library falls back to exact matches.
+
+The app resolves profiles in memory during browsing, startup and plan changes. The next explicit Hz save consolidates equivalent paths in the normal atomic preferences write. Conflicts without an exact match require a choice. On reconnection, a monitor arrival notification triggers a bounded check. Successful confirmation ends the cycle. A successful save updates the editor from the verified result.
+
+| Copied profile | Saved entries | Exact matches before recovery | Effective entries after recovery | Rate supported at 1920 × 1080 |
+|---|---:|---:|---:|---:|
+| Equilibrado | 2 | 1 | 1 | 144 Hz |
+| Elevado desempenho | 1 | 0 | 1 | 144 Hz |
+| Poupança de energia | 1 | 0 | 1 | 60 Hz |
+
+The profile replay used a temporary copy and read-only Windows display discovery. Driver writes, plan transitions and rejection paths were exercised with test doubles. Physical validation still requires sign-in, switching the three plans through the tray and the window, and unplugging and reconnecting a monitor. A second identical monitor should keep its own settings.
+
+The x64 Release build succeeded. Test runs passed 19 Rust tests, 32 display-service tests and 11 WinUI monitor tests. The local installer is `Downloads\Instalar_Winhance_Renafcampos27_Fase1.exe` under the user's Windows profile. Both packaged Rust inputs matched the release binaries. The settings file hash matched before and after the checks. Installation and live hardware switching remain pending.
+
+Installer SHA-256 is `FCC6DBF794A1CF53BAA453BA5C975B69C41E1F4CFDE4D3497F9263714EE1C823`. Phase 2 starts with reproducing the WinUI layout cycle.
+
+References for the Windows APIs used in this phase include [active display paths](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig), [target device identity](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-displayconfig_target_device_name) and [monitor interface notifications](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_register_notification).
+
+### Phase 1 follow-up · Repeated refresh warnings · 13 December 2026
+
+The installed 4–5 December build reported the former CMN1521 path as disconnected three times on launch. Equilibrado already matched the live 144 Hz mode. Restarting started another verification cycle. The release build resolves one screen per plan with the saved choices of 144, 144 and 60 Hz respectively.
+
+The window and Rust tray stop checking after the connected targets match. When no saved target is available, they allow up to three checks for startup and then wait quietly for a new event. Failed driver requests still produce an error after the retry limit. No display preferences are removed.
+
+| Simulated profile | Checks before → after | Warnings before → after |
+|---|---|---|
+| One confirmed, one absent | 3 → 1 | 1 → 0 |
+| All targets absent | 3 → 3 | 1 → 0 |
+
+Validation passed 20 Rust, 32 display-service and 14 UI monitor tests. Evidence is in `artifacts/display-notifications/`. The preferences file hash remained unchanged. The new installer supersedes the earlier Phase 1 package. Installation, a physical reboot and actual monitor reconnection remain untested.
+
+Installer `Downloads\Instalar_Winhance_Renafcampos27_Fase1_Hz.exe` has SHA-256 `15A995FD1518639F67046B40D62ABF15E516A705287CCAB066778A2AE8CFC1D6`.
+
+### Phase 2 · Energy responsiveness · 15 December 2026
+
+The x64 Release build uses a bounded, virtualized WinUI list for Energy. Other settings pages keep their existing scroll host. Recycled cards detach old handlers. Plan options share a single queued selection update. A successful Hz edit normally updates the existing row. The original monitor selection is retained for inactive plans. Explicit refresh still reads the inventory again.
+
+Numeric edits use a 180 ms quiet period. Focus loss, navigation away, plan selection and shutdown request an immediate flush. The queue serializes writes and preserves edits made during an earlier save. Manual saving keeps the progress terminal. Automatic saving uses the inline result. Hardware diagnostics now run after the first interactive view starts rendering. A timestamp is written to the startup log.
+
+Opening Energy immediately after loading checks the active plan before reusing up to two seconds of data. Power inventory readers share a snapshot, with explicit invalidation and active-plan checks. Reading only a plan no longer enumerates every power value. Missing optional tasks are cached for 30 seconds. Access failures remain visible and are retried on the next request.
+
+#### Validation
+
+Three alternating runs per build used the installed Phase 1 Hz assemblies and the Phase 2 Release assemblies in an isolated off-screen WinUI window on this PC. The test read Windows settings and replaced preferences, profile writes, plan activation and display changes with test doubles. Each run opened Energy after discovery, resized the window 12 times, scrolled, browsed plans, saved a simulated refresh rate, edited the real CPU minimum NumberBox eight times ending at 0%, drained the queue and reopened Energy.
+
+| Metric | Phase 1 Hz | Phase 2 |
+|---|---:|---:|
+| Energy navigation to first rendering event, median | 3,375 ms | 1,316 ms |
+| Energy navigation to second rendering event, median | 3,491 ms | 1,421 ms |
+| Numeric inputs created by that point | 24 | 2 |
+| Full power reads across load, entry and re-entry | 3 | 2 |
+| Profile writes per burst | 8 | 1 |
+| Eight edits including simulated input delays and final flush, median | 458 ms | 420 ms |
+| Additional writes from scrolling | 0 | 0 |
+
+These are page timings. End-to-end launch, actual driver latency and physical keyboard focus still need interactive validation. The 12 December layout cycle did not recur in the baseline or the updated runs, so its original cause remains open. A separate simulated plan switch received the final 10% write before activation. Sound still displayed its seven rows. The live preferences file hash was unchanged. During the final read-only check, Windows reported 60 Hz with Equilibrado active and 144 Hz saved. No Winhance process was detected. The cause of the mismatch was not established. No continuous monitor checks were introduced.
+
+All 332 selected UI tests and 193 infrastructure tests passed. Logs and probe sources are under `artifacts/phase2/` including `old2.log` through `old4.log`, `new2.log` through `new4.log` and `switch.log`. Existing NuGet warnings for System.Security.Cryptography.Xml and System.Security.Cryptography.Pkcs 10.0.7 remain. The installer uses the same fork identity and includes the Phase 1 fixes. It was built locally and has not been installed or published.
+
+Installer `Downloads\Instalar_Winhance_Renafcampos27_Fase2.exe` has SHA-256 `58BCC1C32ED6D1DD6DD417631E9700A46B4D3A5A127AF36881B9B9253A504B68`.
+
+Microsoft references for this work include [WinUI list virtualization](https://learn.microsoft.com/en-us/windows/apps/develop/performance/optimize-gridview-and-listview) and [diagnosing layout cycles](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.debugsettings.layoutcycletracinglevel?view=windows-app-sdk-1.8).
+
+### Phase 3 · Rust stage 6 · Power and display reads · 15 December 2026
+
+The window and tray share native code for AC and battery values and display discovery. Discovery and validation request only the settings they need. Each source distinguishes zero from a missing result. The window falls back to the full Windows query if the active plan changes during the batch, the keys are invalid, no values match or the native reader is unavailable. The managed display reader remains available for compatibility. No polling was added. Existing write, rollback and preference formats are unchanged.
+
+On this PC the full Windows inventory contained 173 settings. Both readers agreed on the 38 available and three missing entries out of 41 requested by Energy. Monitor identity, current mode and compatible rates matched the managed reader using [EnumDisplaySettingsW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw).
+
+| x64 Release sample | Full AC/DC query median | Requested AC/DC query median |
+|---|---:|---:|
+| 1 | 767.222 ms | 50.053 ms |
+| 2 | 862.998 ms | 57.777 ms |
+| 3 | 530.346 ms | 35.728 ms |
+
+Each sample alternated the readers over 11 measurements per reader after warmup. Build activity overlapped the runs. Reading fewer settings accounts for part of the improvement. These timings apply only to this query. Display scans varied in both directions. A full scan allocated 66,448 bytes on the managed thread before and 2,848 after. This excludes native allocations. App startup, resident memory and sustained CPU use still need comparable runs.
+
+Selected tests passed in Rust (21), infrastructure (206) and UI (332). The x64 Release parity tests used the same infrastructure and native library hashes as the installer inputs. See `artifacts/phase3/` for the logs, including `sample1.log` through `sample3.log` and `inputs.json`. The user preferences hash remained unchanged. No live driver writes, sign-in or installation were tested. Existing NuGet warnings for System.Security.Cryptography.Xml and System.Security.Cryptography.Pkcs 10.0.7 remain.
+
+Continue stage 6 by comparing the remaining write and verification paths with simulated failures before moving Windows settings in batches. The later configuration, service, inventory and interface stages remain open.
+
+During installer compression all three Release checks passed again. The AC/DC medians rose to 20,735 ms and 1,526 ms respectively under this load (`release-final.log`). Avoid using these measurements to predict normal page latency.
+
+Installer `Downloads\Instalar_Winhance_Renafcampos27_Fase3.exe` has SHA-256 `362E39229883D09B0B530B04DF0CA611C18B4F11093A49B2F46F9013685F1DF1`.
+
+### Phase 3 · Rust stages 6 and 7 · 18 December 2026
+
+Stage 6 now shares Windows power index reads, writes, plan activation and display mode changes between the tray and window. The window retains managed compatibility paths if the DLL or export cannot load. Windows errors are returned directly. Profile validation, retry, error reporting and transaction sequencing remain in the calling layer. No background polling was added. The tray checks the adapter on confirmation and restoration after a display write.
+
+Three simulated PowerCfgApplier failures reproduced before the fix and passed afterwards. The app now verifies after activation, includes an attempted battery write in rollback even if the provider returned an error, and checks for a plan switch before reporting success. Recovery checks the restored values and avoids reactivating a different plan. A separate fake display test covers reconnection on a different adapter.
+
+Stage 7 migrates the numeric registry batch. Discovery opens each exact key path once and passes its resolved handle to Rust. The native reader distinguishes absent values, zero, signed DWORD and QWORD values. Native int and long writes verify type and bits. Other types, single-value queries, key management and permission handling stay managed. The next batch can evaluate strings and binary data separately. Tests used a unique volatile HKCU key and removed it afterwards.
+
+The final Release comparison used 32 DWORD values in one synthetic key, 11 alternating samples of 20 calls each. Median time was 1.2774 ms for reopening the key per value and 0.3077 ms with grouping and Rust. The baseline emulates the earlier lookup loop. This measures a grouped workload, including fewer key opens. It does not measure overall startup, RAM, CPU or a pure language effect.
+
+Release checks in `artifacts/stages67/` include 23 Rust tests and 253 selected infrastructure tests passing. The full UI run passed 5,109 of 5,115. The same six failures reproduced with the previous Phase 3 core, infrastructure and native libraries in an isolated copy using the current UI tests. They cover one catalog snapshot, the Explorer IconUnderline default and four icon-loading COM errors. Existing NuGet warnings remain. See before.log, rust.log, infra.log, ui-final.log, previous-ui.log and inputs.json.
+
+No live power or display writes were requested by the tests. At 01:02:29 Windows recorded the already installed resident switching from Elevado desempenho to Equilibrado. The backup matched the initial hash and only LastSelectedPowerPlanGuid changed. That selection was preserved. Physical switching, sign-in, driver rejection and the upgrade remain unverified.
+
+Local installer Downloads\Instalar_Winhance_Renafcampos27_Rust_6_7.exe was built without installation or publication. SHA-256 is 2FBCBE6CFE860F0EDE4011CF693CB4927760089D31579594CDB5B24A5506F47A.
+
+Windows API references include [PowerWriteACValueIndex](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powerwriteacvalueindex), [ChangeDisplaySettingsExW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw) and [RegQueryValueExW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw).
+
+### Phase 3 · Rust stages 8 and 9 · 18 December 2026
+
+Stage 8 extends existing atomic storage. Rust checks UTF-8 and BOM-marked UTF-16/32, rejects corrupt configuration data and checks the temporary bytes before replacing an export. The managed fallback also stages configuration writes. Generated backup names include a unique suffix. File imports and backup restores now share the same section and version checks before legacy migration. Serialization and parsing run off the UI thread. Typed configuration migration, review and application remain in C#. The Windows system restore mechanism is unchanged.
+
+Tests used temporary copies of the pre-migration sample (89,775 bytes) and the 28 February 2026 backup (66,313 bytes). Each decoded document matched its source. After migration, serializing, reloading and serializing again produced the same configuration. Cancellation preserved the original file. The source backup and live preferences matched their initial hashes. No older configuration was applied to Windows.
+
+Stage 9 uses one Rust Task Scheduler connection per discovery batch. Individual lookups, writes, injected providers and error handling keep their existing paths. Only confirmed missing folders and tasks enter the 30-second absence cache. For named services, Rust requests status only. The existing managed fallback, wildcard enumeration and service controls remain available. No background polling was added.
+
+| Read-only comparison | Earlier median | New median |
+|---|---:|---:|
+| 19 task paths, run 1 | 72.116 ms | 15.658 ms |
+| 19 task paths, run 2 | 69.749 ms | 15.700 ms |
+| 19 task paths, run 3 | 72.232 ms | 16.499 ms |
+| Three service statuses, run 1 | 0.875 ms | 0.431 ms |
+| Three service statuses, run 2 | 0.860 ms | 0.423 ms |
+| Three service statuses, run 3 | 0.848 ms | 0.413 ms |
+
+Each Release run used nine alternating measurements per implementation. The task set included 18 catalog paths and one deliberately missing path. Thirteen returned a status. Results agreed with managed queries. The service comparison used EventLog, Schedule and RpcSs. These measurements include connection reuse and exclude actual restarts, startup and total memory use.
+
+All 24 Rust and 302 selected infrastructure tests passed. The full UI suite passed 5,114 of 5,120 including all 101 focused configuration tests. The six failures matched stages 6 and 7 by test name. Build warnings include the existing cryptography package advisories. Logs, repeated samples and input hashes are under artifacts/stages89/. The installer inputs matched the tested binaries. Installation, the interactive picker and live restoration remain untested.
+
+Local installer Downloads\Instalar_Winhance_Renafcampos27_Rust_8_9.exe has SHA-256 E2BAFBADD49FD0B26813767354EB1FF0A5435CCA853EAA67C48736FEB1A5DD66. No publication or installation was performed.
+
+Microsoft references include [Task Scheduler connections](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-itaskservice-connect), [service status](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryservicestatus) and [file replacement](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew).
+ 
+### Phase 3 · Rust stages 10 and 11 · 18 December 2026
+
+Stage 10 reads the desktop uninstall inventory in Rust, reusing already resolved registry roots including interactive-user redirection. A failed root discards partial results and uses the managed reader. Hidden components remain available for explicit key matching. The removal planner keeps distinct aliases and eliminates repeated names per provider. Uninstall commands still use the existing fresh lookup. The icon cache now avoids repeat file checks for the same theme and path and invalidates when resolution finishes.
+
+All three roots matched across 985 registry entries, including the hidden-key set. Each sample alternated the readers over 11 measurements. Managed versus Rust medians were 19.164 vs 16.228 ms, 17.824 vs 15.171 ms and 18.953 vs 16.514 ms. These timings isolate desktop registry discovery. The 985 entries include hidden and duplicate software records.
+
+Stage 11 evaluated two offscreen windows with a Portuguese search field and a selectable list of 300 synthetic names. Each loaded the list, filtered to 012, selected Aplicação 012 and restored all rows. One warmup pair was excluded. The four measured pairs alternated launch order. Time starts at process creation and ends after the interaction. CPU and memory were sampled about 300 ms later.
+
+| Median | WinUI | Rust with Win32 |
+|---|---:|---:|
+| Launch through reset | 786.5 ms | 51.75 ms |
+| Private memory | 95.96 MiB | 1.34 MiB |
+| Working set | 168.44 MiB | 8.57 MiB |
+| Process CPU time | 1015.6 ms | 31.25 ms |
+
+Native Windows UI Automation confirmed named controls and value, selection and selection-item patterns on both. Both search fields and first items reported keyboard focus support. The WinUI list delegates focus to its items. The managed automation client initially reported generic panes for Win32. The native checker confirmed the patterns separately. Physical keyboard navigation, Narrator speech, resizing and high contrast remain untested.
+
+Decision: keep WinUI in production. Rust merits a full-page prototype. The WinUI probe loads Winhance resources and waits for composition frames. The native example uses simpler controls and synchronous repaint. Neither runs the complete app. Do not extrapolate these figures to installed RAM or startup. See extras/InterfaceStudy, src/Winhance.Rust.Power/examples/interface_study.rs and artifacts/stages1011/results.csv. The comparison programs are excluded from the installer.
+
+All 25 Rust and 133 selected infrastructure tests passed. The full UI suite passed 5,114 of 5,120 with the same six failures as stages 8 and 9. Four icon URI checks passed separately in an initialized WinUI host for both themes with and without siblings. The failing test-host cases, catalog snapshot and Explorer default remain open. No software was installed or removed in validation. Preferences retained the initial hash. Existing package warnings remain. Installer inputs matched the Release binaries. Installation and live app management remain unverified.
+
+Local installer Downloads\Instalar_Winhance_Renafcampos27_Rust_10_11.exe has SHA-256 BF77662ABD4DB85EA3B8469288BF276F3EDFE7D118DA7B14494A9A4612295E44. No publication was performed.
+
+References include [Windows registry enumeration](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regenumkeyexw) and [UI Automation control types](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-controltypesoverview).
+
+### Rust stage 12 · Native window preview · 22 December 2026
+
+The standalone Portuguese Rust/Win32 preview provides Visão geral, Energia, Processador and Ecrãs in one window. It opens in dark mode and has an in-memory light theme switch. Ctrl+1 through Ctrl+4 select pages. F5 or Atualizar requests a fresh Windows snapshot. Navigation and theme changes reuse the existing snapshot. Only installed plans appear. The preview has no setting writes, startup registration or tray takeover.
+
+The feature-gated source is in src/Winhance.Rust.Power/src/shell. Run extras/Build-NativePreview.ps1 with the Windows SDK and Rust MSVC toolchain to reproduce the x64 build. The delivered Downloads/Winhance_Rust_Fase12_Preview.exe is 291,328 bytes with SHA-256 BE22AA604644233990C738BE3391C99709FFD357168FB6988946C2F966197F6B.
+
+All 27 Rust tests passed. Offscreen checks covered both themes, compact layout at 125% scaling, page navigation, button labels and manual refresh. The delivered executable matched the installed plans, active minimum of 0% on both power sources and 1920 × 1080 at 144 Hz. It exited normally and the preferences checksum was unchanged during the check. A single sample showed 2,101,248 private bytes and a 10,301,440-byte working set. Physical keyboard navigation, Narrator and multiple monitors remain unverified. See artifacts/stage12/final-build.log, delivery.log and delivered.png.
+
+Stage 13 is the editable Energy page with per-plan saving and verification. Continue using the installed application for editing until that work is complete.
+
+### Rust stage 13 · Editable Energy preview · 22 December 2026
+
+Run Downloads/Winhance_Rust_Fase13_Energia.exe directly. This standalone editor writes real Windows settings and shares UserPreferences.json with Winhance. Close the WinUI editor first to avoid concurrent editing. The existing Rust tray can stay open. The editor checks for preference changes before atomic replacement. This does not lock other processes out. The previous stage 12 executable remains read-only. The current extras/Build-NativePreview.ps1 builds stage 13.
+
+Energia lists installed plans. Only assigned tray plans update the logon choice. The prior restore and reapply preferences remain in effect. Processador offers 11 settings where available. Choose Corrente, Bateria or Ambos and then a value. Mode names come from [PowerReadPossibleFriendlyName](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powerreadpossiblefriendlyname). The editor validates the profile and uses the resident write, activation and verification routines. A failed preference save triggers a rollback attempt. Ecrãs lists compatible refresh rates for the current format. The existing resident handles plan-change Hz when present. Without it the editor applies the saved rates on its own plan changes. No polling. F5 refreshes the snapshot if a delayed tray change is not yet visible.
+
+The x64 release is 610304 bytes. SHA-256 C9D75804C91D39824560B43E2870E34FD7C1CFB6B02DE8445F46F67663A8857B. All 45 test executions passed, including shared routines compiled in both binaries. The separate WINHANCE_TEST_COPY run used an isolated copy and fake power writes to verify 5 to 0, failed-save recovery, AC 10 and DC 0 after reopening, preservation of unrelated entries and rejection of stale saves. Offscreen checks of the delivered EXE found three plans, 11 settings and 1920 × 1080 at 144 Hz. Production preferences retained the original checksum. Evidence in artifacts/stage13/final-build.log and delivery.log.
+
+Pending acceptance on hardware covers actual power writes, display switching, tray coordination and reboot. The editor does not replace the installed tray or register for startup. No installer or GitHub publication.
+
+### Rust stage 14 · Integrated Energy and tray
+
+Downloads/Winhance_Rust_Fase14.exe is a standalone x64 preview, 832000 bytes, SHA-256 CCE3F50B542EACE3B781DE2B4D9C8361376ACBCF11057A90FF7F1B773EFC9421. Rebuild using extras/Build-NativePreview.ps1. The shared resident/runtime.rs retains the WinUI handover for the old binary. The native executable starts a separate instance of itself for the tray. Close the editor to release its process. Double-click the icon to reopen. Exit from the tray to close both. Exit the old resident first because they share the singleton.
+
+Definições offers Windows sign-in registration for the current account, three configurable tray shortcuts and versioned JSON export/import of power and refresh profiles only. Import replaces matching profile groups and retains unrelated preferences. Reactivate the plan for saved settings. Numeric entries and the slider use Aplicar to commit one edit. Startup uses the [Windows Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) with the quoted executable path and --native-logon. Keep the executable in a stable folder. Disable the previous Winhance startup entry before registering this build. The existing Winhance.lnk starts an older scheduled task. No production startup or installation changes were made.
+
+The final build ran 51 test cases across three suites including shared tests. The packaged test run exercised the real slider resource, zero, 10 and invalid 101, plus isolated profile roundtrips. The delivered EXE opened twice from a simulated tray double-click and the editor exited independently each time. The tray then exited normally. Live preferences checksum stayed unchanged. See artifacts/stage14/final-build.log, packaged-tests.log and lifecycle.log. Three editor-only offscreen samples gave median input-idle times of 162 ms for stage 13 and 128 ms for stage 14. Runs varied and this excludes tray startup. Stage 14 editor working set was around 11.7 MiB versus 10.7 MiB for stage 13. Tray alone used 2629632 private bytes, 12218368 working-set bytes and zero measurable CPU time over three idle seconds. No full WinUI benchmark or speed claim.
+
+Outstanding acceptance includes real plan and refresh writes, file picker interaction, startup registration and reboot on hardware. No production replacement or publishing.
+
+### Rust stage 15 · Energy editor and per-user installer
+
+The default Energia view is a scrollable list. Processador and Ecrãs jump to sections of the same view. Edit percentages with Enter or focus loss, cancel with Escape, or use the existing slider. The editor uses [EN_KILLFOCUS](https://learn.microsoft.com/en-us/windows/win32/controls/en-killfocus) and discards a pending edit if its row is reassigned to another plan or field. Eleven CPU settings and four timeout menus appear where supported. Select a plan row to choose an available screen rate. Inactive plans save it for later. The row lists distinct saved Hz, while the screen section reports the actual snapshot. Definições can recover matching profiles from UserPreferences.json.bak and open the renafcampos27 GitHub releases page on demand. No automatic update checks.
+
+Build with extras/Build-NativePreview.ps1 then compile extras/Winhance.Energy.iss with Inno Setup 6 (tested with 6.7.4). The installer uses a dedicated per-user directory and the existing shared preferences. The startup task is selected by default. It moves the recognized old scheduled-task shortcut to LocalAppData/Winhance/EnergyStartup/Previous.lnk and verifies the new Run entry. Uninstall restores the saved shortcut if its original location is free. The earlier application and scheduled task remain installed. Exit both editor and tray before installation. This preview covers energy management only.
+
+Downloads binaries verified against artifacts/stage15
+- Winhance_Rust_Fase15.exe, 869376 bytes, SHA-256 801FF2ABD514A253162BD7737FE850D1B8C5668FD6DE1D999D23EDFBAF7276E0
+- Instalar_Winhance_Rust_Fase15.exe, 2393641 bytes, SHA-256 87D3840418D271AAD5C18A68CF202351E7E38D13E8E6AE5F8D43BE8DAFC46C4B
+
+52 test executions across 3 suites, including shared cases. Repeated the shell suite against the packaged slider and an isolated preference copy. Offscreen checks covered both themes, scroll, section navigation and simulated blur without hardware writes. A separate setup build redirected installation, startup, shortcut and registry paths to isolated locations. Install verified the executable hash and the test registration. Uninstall removed it and restored the copied shortcut byte for byte. The delivered editor opened and exited twice from the tray. The tray used 2768896 private bytes and zero measurable CPU time over three idle seconds. One editor startup sample took 253 ms vs 170 ms for stage 14, insufficient to conclude a change in speed. See final-build.log, packaged-tests.log, migration.log, lifecycle.log, editor.log, test2.png and test5.png under artifacts/stage15. Live startup, preferences and power settings left untouched. Physical reboot and real hardware writes remain unverified.
+
+### Rust stage 16 · Energy verification and responsiveness
+
+Build with extras/Build-NativePreview.ps1 and compile extras/Winhance.Energy.iss using Inno Setup 6. The native shell now groups plans, processor settings, timers and screens in collapsible sections. Percentage inputs are created on demand. On successful CPU edits the editor updates both sources for the affected field using Windows power reads. A changed plan or failed read triggers a full snapshot. The overview checks CPU minimum, maximum and minimum active cores. Definições → Comparar planos e verificar valores no Windows reads the supported fields for each installed scheme and groups AC/DC discrepancies by setting. It lists saved Hz without querying the display. This is a point-in-time comparison. It cannot identify which application changed a value.
+
+On this PC the read-only report and powercfg /qh both showed Poupança de energia with PROCTHROTTLEMIN at 5% and CPMINCORES at 100% on both power sources. Both saved values were 0%. To explicitly apply a whole saved profile, select its plan and choose Ativar e reaplicar valores de energia guardados. This activates the plan and verifies the power entries. The global automatic reapply preference is unchanged. No live correction was performed during testing.
+
+A missing active plan at startup now receives at most three delayed reads. Existing bounded display retries still end after confirmation. No continuous polling. Invalid profile containers can fall back to a valid backup. When the fallback is in use, the local recovery action offers full restoration with preservation of the damaged original.
+
+Seven alternating editor-only launches per version, 15 simulated focus-loss edits per launch. Median time to input-idle 211.61 ms → 177.69 ms. Median of average simulated edit refresh times 35.206 ms → 11.157 ms. This excludes real writes. After those edits median private bytes were 3203072 → 3026944. Launch samples varied, including a separate delivery check of 225 ms → 234 ms. No consistent startup or total RAM gain established. Tray-only sample 2633728 private bytes, 12156928 working set, no CPU time recorded over three seconds. See artifacts/stage16/benchmark.log and lifecycle.log.
+
+59 test executions including repeated shared routines. Shell tests rerun with the packaged slider and an isolated preference copy. Offscreen checks at 120 DPI covered three widths, Page Up/Down, F5 and folding. Comparison resource and real read-only report verified separately. Two tray reopen cycles passed. Isolated installer test redirected paths and registry, migrated a copied legacy shortcut and restored its bytes on uninstall. See final-build.log, packaged-tests.log, keyboard.log, editor.log, migration.log and setup.log. Physical reboot, monitor transitions, keyboard-only full traversal, in-place upgrade of a live installation and actual power writes remain unverified.
+
+Verified files in Downloads
+- Winhance_Rust_Fase16.exe, 911360 bytes, SHA-256 C806139195F83504DA8DFE15D779091496419C46EE64129F08BBFE531AB2898A
+- Instalar_Winhance_Rust_Fase16.exe, 2409325 bytes, SHA-256 E09BE74477B51B6EC69FEF16AEB4DE8F6AA86E6F0BF712083713838013888186
+
+### Rust stage 17 · Power profile integrity and management
+
+The plan menu includes Reparar CPU sem mudar de plano, Editar sem ativar for inactive plans and Gerir plano. Repair uses the stored processor entries for the selected GUID. Dormant writes read back each change and attempt rollback if a write or preference commit fails. No plan activation is requested for dormant edits. The new-plan command uses the selected Windows scheme as its template. Duplicate also copies the saved Winhance CPU, timer and display profiles to the new GUID. Rename and copy use [PowerWriteFriendlyName](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powerwritefriendlyname) and [PowerDuplicateScheme](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-powerduplicatescheme). Individual JSON export preserves stored choices and fills missing supported values from the Windows scheme. Import uses the existing profile importer and original GUIDs. These are energy profiles, not Windows .pow archives.
+
+Automatic checks respect ReapplySavedPowerValues. The native tray schedules a CPU check 12 seconds after sign-in processing and 6 seconds after a plan change or active edit. A new event replaces the pending check. If a repair is required a read-only follow-up runs after 4 seconds. It reports recurring drift and stops. A busy tray may defer work. CPU checks do not poll display rates. The comparison tool checks a limited list of process names on demand and cannot establish causation. A shared mutex serializes phase 17 power edits and audits.
+
+Read-only Windows inspection found minimum processor state 5% and minimum active cores 100% in Poupança de energia on both AC and DC, with all four saved at 0%. No live repair or production installation was performed. 69 test executions across three suites including shared cases. Repeated 42 editor tests with the packaged build and preferences fixture. Four simulated writes corrected the saved values without activating the plan. Tests also cover rollback, second reset, menu choices, independent exports and copied display settings. The isolated upgrade test used versioned binaries and redirected test setup scripts with separate window identifiers, registry keys, copied shortcut and installation directory. Uninstall restored the copied shortcut. Real sign-in, actual writes, rename/duplication on Windows and long-term retention still require hardware acceptance.
+
+Eleven alternating launches per build yielded median input-idle times of 70.47 ms for phase 16 and 65.58 ms for phase 17. Timings vary. A concurrent display query experiment did not show a reliable benefit and was dropped. Only selected and saved mode names are loaded initially. The full menu is read on demand. A parity test verified the displayed choices. The preliminary lazy-test.log labels 16 and 17 refer to earlier and later phase 17 builds. Use benchmark.log for the final comparison.
+
+Build with extras/Build-NativePreview.ps1 and extras/Winhance.Energy.iss (Inno Setup). Evidence under artifacts/stage17 includes build.log, packaged-tests.log, benchmark.log, upgrade.log and delivery.log. Verified Downloads copies
+- Winhance_Rust_Fase17.exe, SHA-256 B7D1ED3421B4D76406F15725AF8B1C785AEAD115B00214EE82693ABBFCC9D9B3
+- Instalar_Winhance_Rust_Fase17.exe, SHA-256 7C479BF73C6B88642E05B116A3B6456094E02BBDFCB35B9EFC5AC6AD5065337D
+
+
+### Rust stage 18 · Automatic plan rules · 23 December 2026
+
+Definições → Automação dos planos holds optional rules, off by default, stored as PowerAutomationV1 in UserPreferences.json. Low battery has priority over apps, and apps over the charger. The first running app in the list wins. Low battery ends when charging or 3 points above the chosen level. The tray reacts to Windows notifications for the charger, battery percentage, foreground window and process exit. Configured apps already open are found when rules load and on each evaluation. No timer runs while idle.
+
+Rules act on changes only. A manual plan choice stays until the next charger or app event and is not undone when a game closes. Unplugging during a game takes effect after it closes. Automatic changes never update LastSelectedPowerPlanGuid, so sign-in still restores the user's choice. Saved CPU values and refresh rates follow the activated plan through the existing routines. Failed changes are tried up to three times and then reported.
+
+The tray menu can pause automation for one hour or until resumed. The tooltip shows the active plan and the rule that selected it. After sleep the tray compares the active plan with the one before suspension and schedules the existing CPU and display checks. A plan changed during sleep is logged and left alone.
+
+ProgramData/Winhance/ChangeHistory.txt is read-only for standard users, so the unelevated tray has silently failed to log since stage 14. Plan changes, corrections and automation now also go to LocalAppData/Winhance/EnergyHistory.txt, rotated at 256 KB. Definições → Abrir histórico de energia opens it.
+
+95 test executions passed across three suites, including shared cases. One test follows a real process through opening, pausing, closing and sleep events with a rule for the plan already active, so Windows is not changed. In two samples per build the idle tray used 2.2–2.6 MB private memory for both 17 and 18, with no CPU time recorded over four seconds. An isolated setup test upgraded 16 to 18 and restored the shortcut on uninstall. It used the build before a final footer text correction. See artifacts/stage18.
+
+Not verified on hardware: real automatic switches, unplugging, an actual game, sleep and resume, sign-in. Apps shown through ApplicationFrameHost (some Store apps) are not detected when opened. The installed version during this work was stage 16. A read-only check found Poupança de energia still at 5% minimum CPU and 100% minimum active cores, with 0% saved for both, before the repair below.
+
+With approval, the stage 17 repair routine then ran once on this PC for the inactive Poupança de energia plan. Windows accepted all four values at 0%. A full powercfg /qh comparison showed no other change, the active plan stayed the same and a second run found nothing to repair. The values were still 0% about 20 seconds later. Retention after activating the plan and after a restart remains unverified. See saver-before.txt and saver-after.txt in artifacts/stage18.
+
+Build with extras/Build-NativePreview.ps1 and extras/Winhance.Energy.iss. Copies in Downloads
+- Winhance_Rust_Fase18.exe, SHA-256 98BC555AB2275919D0CA9F08F710E2E99C093464B177005F13F42B216F9EAC2E
+- Instalar_Winhance_Rust_Fase18.exe, SHA-256 045AEDFF6787F247F54281E8999146CFC9AA787850CE69C95D107279CD77A573
+
+
+### Rust stage 19 · Interface organised like the original · 23 December 2026
+
+The native window follows the original Winhance layout. A narrow sidebar opens separate pages for Planos, Energia, Processador, Ecrãs, Automação and Definições, with Mais at the bottom. Settings appear in grouped cards with an icon, description, status labels and visible controls. Every value field has the same width so AC and battery columns line up. Popup-only options from stage 18 moved to pages. A plan picker selects which plan to edit, including inactive ones, without activating it.
+
+Energia and Processador now cover the 41 power settings of the original where the PC supports them, up from 15. extras/export_rust_power_catalog.py builds src/shell/catalog.json from the C# definitions and Portuguese texts. Rerun it after changing those definitions. The six registry-based options on the original Power page, such as hibernation and fast startup, need administrator rights and are not included.
+
+Text contrast is tested at 4.5:1 or higher in both themes. Off-screen checks covered every page: all controls had an accessible name, role and tab stop, search filtered both pages, an out-of-range number returned to the confirmed value, and 24 page changes left GDI and window handles unchanged. A layout test checks widths from 600 to 1800 at four scales. The phase 18 tray was running, so the test that creates a tray icon skipped itself. That code only changed the window class it notifies.
+
+Not verified: editing a value through the new controls on real hardware, a physical keyboard pass and Narrator speech. Dark popup menus use undocumented uxtheme exports and fall back to light menus. See artifacts/stage19 for logs, interact.py and captures.
+
+Copies in Downloads
+- Winhance_Rust_Fase19.exe, SHA-256 2B699DFD9DCAE1B85954EDACB1B747561F1CAA253ED1DF8A29965AFDAC9E3A7E
+- Instalar_Winhance_Rust_Fase19.exe, SHA-256 6950888A0D84C1F0F43DA45C9F6DF740A86FD1779791301EB984E8F34EE7BE04

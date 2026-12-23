@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Winhance.UI.Features.Settings.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Winhance.UI.Features.Settings"
+    xmlns:viewModels="using:Winhance.UI.Features.Settings.ViewModels"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:fluentIcons="using:FluentIcons.WinUI">
+
+    <!-- Resources are now defined in SettingTemplates.xaml -->
+
+    <Grid Padding="0,0,12,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>  <!-- Header -->
+            <RowDefinition Height="*"/>     <!-- Content -->
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Page Header with Icon -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="16">
+            <fluentIcons:FluentIcon Icon="Settings" IconVariant="Color" FontSize="64"/>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock
+                    Text="{x:Bind ViewModel.PageTitle, Mode=OneWay}"
+                    Style="{StaticResource TitleTextBlockStyle}"
+                    FontWeight="Bold"
+                    FontSize="30"
+                    AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock
+                    Text="{x:Bind ViewModel.PageDescription, Mode=OneWay}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Margin="0,2,0,0"/>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Row 1: Content Container with rounded corners -->
+        <Border
+            Grid.Row="1"
+            Background="{ThemeResource SystemFillColorNeutralBackgroundBrush}"
+            CornerRadius="8"
+            Margin="0,16,0,12">
+            <ScrollViewer
+                Padding="0,24,0,24"
+                VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled">
+                <Grid>
+                    <StackPanel
+                        HorizontalAlignment="Stretch"
+                        MaxWidth="{StaticResource SettingsContentMaxWidth}"
+                        Margin="{StaticResource SettingsContentMargin}"
+                        Spacing="{StaticResource SettingsCardSpacing}">
+
+                        <!-- General Settings Group -->
+                        <TextBlock
+                            Text="{x:Bind ViewModel.GeneralLabel, Mode=OneWay}"
+                            Style="{StaticResource SettingsSectionHeaderTextBlockStyle}"/>
+
+                        <!-- Language Setting -->
+                        <controls:SettingsCard
+                            Header="{x:Bind ViewModel.LanguageHeader, Mode=OneWay}"
+                            Description="{x:Bind ViewModel.LanguageDescription, Mode=OneWay}">
+                            <controls:SettingsCard.HeaderIcon>
+                                <fluentIcons:FluentIcon Icon="LocalLanguage" IconVariant="Regular"/>
+                            </controls:SettingsCard.HeaderIcon>
+                            <ComboBox
+                                x:Name="LanguageComboBox"
+                                MinWidth="200"
+                                ItemsSource="{x:Bind ViewModel.Languages, Mode=OneWay}"
+                                SelectedValue="{x:Bind ViewModel.SelectedLanguage, Mode=TwoWay}"
+                                SelectedValuePath="Value"
+                                FlowDirection="LeftToRight">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding DisplayText}" TextReadingOrder="UseFlowDirection"/>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </controls:SettingsCard>
+
+                        <controls:SettingsCard x:Name="TrayIconCard">
+                            <ToggleSwitch x:Name="TrayIconToggle" Toggled="TrayIcon_Toggled"/>
+                        </controls:SettingsCard>
+
+                        <controls:SettingsCard x:Name="TrayPlansCard">
+                            <StackPanel Spacing="8" MaxWidth="360">
+                                <ComboBox x:Name="TrayPlan1" DisplayMemberPath="Name" MinWidth="260" HorizontalAlignment="Stretch"/>
+                                <ComboBox x:Name="TrayPlan2" DisplayMemberPath="Name" MinWidth="260" HorizontalAlignment="Stretch"/>
+                                <ComboBox x:Name="TrayPlan3" DisplayMemberPath="Name" MinWidth="260" HorizontalAlignment="Stretch"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="SaveTrayPlansButton" Click="SaveTrayPlans_Click"/>
+                                    <Button x:Name="ReloadTrayPlansButton" Click="ReloadTrayPlans_Click"/>
+                                </StackPanel>
+                                <TextBlock x:Name="TrayPlansStatus" TextWrapping="Wrap"/>
+                                <Button x:Name="InstallHighPerformanceButton" Click="InstallHighPerformance_Click" Visibility="Collapsed"/>
+                            </StackPanel>
+                        </controls:SettingsCard>
+
+                        <controls:SettingsCard x:Name="ResidentCard">
+                            <StackPanel Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="EnableResidentButton" Content="Enable" Click="EnableResident_Click"/>
+                                    <Button x:Name="DisableResidentButton" Content="Disable" Click="DisableResident_Click"/>
+                                </StackPanel>
+                                <TextBlock x:Name="ResidentStatusText" TextWrapping="Wrap" MaxWidth="360"/>
+                                <Button x:Name="OpenStartupSettingsButton" Click="OpenStartupSettings_Click"/>
+                            </StackPanel>
+                        </controls:SettingsCard>
+
+                        <controls:SettingsCard x:Name="RestorePowerPlanCard">
+                            <ToggleSwitch x:Name="RestorePowerPlanToggle" Toggled="RestorePowerPlan_Toggled"/>
+                        </controls:SettingsCard>
+
+                        <!-- Theme Setting -->
+                        <controls:SettingsCard
+                            Header="{x:Bind ViewModel.ThemeHeader, Mode=OneWay}"
+                            Description="{x:Bind ViewModel.ThemeDescription, Mode=OneWay}">
+                            <controls:SettingsCard.HeaderIcon>
+                                <fluentIcons:FluentIcon Icon="PaintBrushSparkle" IconVariant="Regular"/>
+                            </controls:SettingsCard.HeaderIcon>
+                            <ComboBox
+                                x:Name="ThemeComboBox"
+                                MinWidth="200"
+                                ItemsSource="{x:Bind ViewModel.Themes, Mode=OneWay}"
+                                SelectedItem="{x:Bind ViewModel.SelectedThemeOption, Mode=TwoWay}"
+                                DisplayMemberPath="DisplayText"/>
+                        </controls:SettingsCard>
+
+                        <!-- Configuration Group -->
+                        <TextBlock
+                            Text="{x:Bind ViewModel.ConfigurationLabel, Mode=OneWay}"
+                            Style="{StaticResource SettingsSectionHeaderTextBlockStyle}"/>
+
+                        <!-- Import/Export Configuration -->
+                        <controls:SettingsCard
+                            Header="{x:Bind ViewModel.BackupRestoreHeader, Mode=OneWay}"
+                            Description="{x:Bind ViewModel.BackupRestoreDescription, Mode=OneWay}">
+                            <controls:SettingsCard.HeaderIcon>
+                                <fluentIcons:FluentIcon Icon="ArrowSync" IconVariant="Regular"/>
+                            </controls:SettingsCard.HeaderIcon>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button
+                                    Content="{x:Bind ViewModel.ImportButtonText, Mode=OneWay}"
+                                    Command="{x:Bind ViewModel.ImportConfigCommand}">
+                                    <Button.KeyboardAccelerators>
+                                        <KeyboardAccelerator Key="I" Modifiers="Control"/>
+                                    </Button.KeyboardAccelerators>
+                                </Button>
+                                <Button
+                                    Content="{x:Bind ViewModel.ExportButtonText, Mode=OneWay}"
+                                    Command="{x:Bind ViewModel.ExportConfigCommand}">
+                                    <Button.KeyboardAccelerators>
+                                        <KeyboardAccelerator Key="E" Modifiers="Control"/>
+                                    </Button.KeyboardAccelerators>
+                                </Button>
+                            </StackPanel>
+                        </controls:SettingsCard>
+
+                        <!-- System Protection Group -->
+                        <TextBlock
+                            Text="{x:Bind ViewModel.SystemProtectionLabel, Mode=OneWay}"
+                            Style="{StaticResource SettingsSectionHeaderTextBlockStyle}"/>
+
+                        <!-- Create Restore Point -->
+                        <controls:SettingsCard
+                            Header="{x:Bind ViewModel.SystemProtectionHeader, Mode=OneWay}"
+                            Description="{x:Bind ViewModel.SystemProtectionDescription, Mode=OneWay}">
+                            <controls:SettingsCard.HeaderIcon>
+                                <fluentIcons:FluentIcon Icon="ShieldTask" IconVariant="Regular"/>
+                            </controls:SettingsCard.HeaderIcon>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <ProgressRing
+                                    IsActive="{x:Bind ViewModel.IsCreatingRestorePoint, Mode=OneWay}"
+                                    Visibility="{x:Bind ViewModel.IsCreatingRestorePoint, Mode=OneWay}"
+                                    Width="20" Height="20"/>
+                                <Button
+                                    Content="{x:Bind ViewModel.CreateRestorePointButtonText, Mode=OneWay}"
+                                    Command="{x:Bind ViewModel.CreateRestorePointCommand}"
+                                    Visibility="{x:Bind ViewModel.IsCreatingRestorePoint, Mode=OneWay, Converter={StaticResource InverseBooleanToVisibilityConverter}}"/>
+                            </StackPanel>
+                        </controls:SettingsCard>
+
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Border>
+    </Grid>
+</Page>

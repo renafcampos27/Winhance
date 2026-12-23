@@ -1,0 +1,43 @@
+1 24 "winhance.manifest"
+101 ICON "../Winhance.UI/Assets/AppIcons/winhance-rocket.ico"
+1 VERSIONINFO
+FILEVERSION 26,6,12,19
+PRODUCTVERSION 26,6,12,19
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Winhance - Rust Energy editor"
+            VALUE "FileVersion", "26.06.12.19"
+            VALUE "ProductName", "Winhance (renafcampos27) - Native preview"
+            VALUE "ProductVersion", "26.06.12.19"
+            VALUE "OriginalFilename", "Winhance_Rust_Fase19.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+
+202 DIALOGEX 0,0,410,262
+STYLE 0x80C808C0
+CAPTION "Winhance - Energia"
+FONT 10, "Segoe UI"
+BEGIN
+ EDITTEXT 303, 9, 9, 392, 217, 0x00210844
+ DEFPUSHBUTTON "Fechar", 1, 320, 233, 81, 20
+END
+
+203 DIALOGEX 0,0,248,78
+STYLE 0x80C808C0
+CAPTION "Winhance - Nome do plano"
+FONT 10, "Segoe UI"
+BEGIN
+ EDITTEXT 304, 10, 12, 228, 18, 0x10080
+ DEFPUSHBUTTON "Guardar", 1, 84, 45, 72, 20
+ PUSHBUTTON "Cancelar", 2, 164, 45, 74, 20
+END

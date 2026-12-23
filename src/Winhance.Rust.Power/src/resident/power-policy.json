@@ -1,0 +1,371 @@
+[
+  {
+    "id": "amd-power-slider-overlay",
+    "subgroup": "c763b4ec-0e50-4b6b-9bed-2b92a6ee884e",
+    "setting": "7ec1751b-60ed-4588-afb5-9819d3d77d90",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "ati-powerplay-setting",
+    "subgroup": "f693fb01-e858-4f00-b20f-f30e12ac06d6",
+    "setting": "191f65b5-d45c-4a4f-8aae-1ab8bfd980e6",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "critical-battery-action",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "637ea02f-bbcb-4015-8e2c-a1c7b9c0b546",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "critical-battery-level",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "9a66d8d7-4ff7-4ef9-b5a2-5a326ca2a469",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "critical-battery-notification",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "5dbb7c9f-38e9-40d2-9749-4f8a0e9f640f",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "desktop-slideshow",
+    "subgroup": "0d7dbae2-4294-402a-ba8e-26777e8488cd",
+    "setting": "309dce9b-bef4-4119-9921-a851fb12f0f4",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "intel-graphics-power-plan",
+    "subgroup": "44f3beca-a7c0-460e-9df2-bb8b99e0cba6",
+    "setting": "3619c3f2-afb2-4afc-b0e9-e7fef372de36",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "internet-explorer-javascript-timer",
+    "subgroup": "02f815b5-a5cf-4c84-bf20-649d1f75d3d8",
+    "setting": "4c793e7d-a264-42e1-87d3-7a0d2f523ccd",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "lid-close-action",
+    "subgroup": "4f971e89-eebd-4455-a8de-9e59040e7347",
+    "setting": "5ca83367-6e45-459f-a27b-476b1d01c936",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "low-battery-action",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "d8742dcb-3e6a-4b3c-b3fe-374623cdcf06",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "low-battery-level",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "8183ba9a-e910-48da-8769-14ae6dc1170a",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "low-battery-notification",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "bcded951-187b-4d05-bccc-f7e51960c258",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "multimedia-video-playback-quality-bias",
+    "subgroup": "9596fb26-9850-41fd-ac3e-f7c3c00afd4b",
+    "setting": "10778347-1370-4ee0-8bbd-33bdacaade49",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "multimedia-when-playing-video",
+    "subgroup": "9596fb26-9850-41fd-ac3e-f7c3c00afd4b",
+    "setting": "34c7b99f-9a6d-4b3c-8dc7-b6693b78cef4",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "multimedia-when-sharing-media",
+    "subgroup": "9596fb26-9850-41fd-ac3e-f7c3c00afd4b",
+    "setting": "03680956-93bc-4294-bba6-4e0f09bb717f",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "pci-link-state-power-management",
+    "subgroup": "501a4d13-42af-4429-9fd1-a8218c268e20",
+    "setting": "ee12f906-d277-404b-b6da-e5fa1a576df5",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-button-action",
+    "subgroup": "4f971e89-eebd-4455-a8de-9e59040e7347",
+    "setting": "7648efa3-dd9c-4e3e-b566-50f929386280",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-display-timeout",
+    "subgroup": "7516b95f-f776-4464-8c53-06167f40cc99",
+    "setting": "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-harddisk-timeout",
+    "subgroup": "0012ee47-9041-4b5d-9b77-535fba8b1442",
+    "setting": "6738e2c4-e8a5-4a42-b16a-e040e769756e",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 128849018820
+  },
+  {
+    "id": "power-hibernate-timeout",
+    "subgroup": "238c9fa8-0aad-41ed-83f4-97be242c8f20",
+    "setting": "9d7815a6-7ee4-497e-8888-515a05f02364",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-hybrid-sleep",
+    "subgroup": "238c9fa8-0aad-41ed-83f4-97be242c8f20",
+    "setting": "94ac6d29-73ce-41a6-809f-6363ba21b47e",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-sleep-timeout",
+    "subgroup": "238c9fa8-0aad-41ed-83f4-97be242c8f20",
+    "setting": "29f6c1db-86da-48c5-9fdb-f2b67b1f44da",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "power-wake-timers",
+    "subgroup": "238c9fa8-0aad-41ed-83f4-97be242c8f20",
+    "setting": "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "processor-core-parking-max-cores",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "ea062031-0e34-4ff1-9b6d-eb1059334028",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-core-parking-min-cores",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "0cc5b647-c1df-4637-891a-dec35c318583",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-energy-performance-preference",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "36687f9e-e3a5-4dbf-b1dc-15eb381c6863",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-max-state",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "bc5038f7-23e0-4960-96da-33abaf5935ec",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-min-state",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "893dee8e-2bef-41e0-89c6-b55d0929964c",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-performance-boost-mode",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "be337238-0d82-4146-a960-4f3749d470c7",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "processor-performance-decrease-policy",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "40fbefc7-2e9d-4d25-a185-0cfd8574bac6",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "processor-performance-decrease-threshold",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "12a0ab44-fe28-4fa9-b3bd-4b64f44960a6",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "processor-performance-increase-policy",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "465e1f50-b610-473a-ab58-00d1077dc418",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "processor-performance-increase-threshold",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "06cadf0e-64ed-448a-8927-ce7bf90eb35d",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "reserve-battery-level",
+    "subgroup": "e73a048d-bf27-4f12-9731-8b2076e8891f",
+    "setting": "f3c5027d-cd16-4930-aa6b-90db844a8f00",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100
+  },
+  {
+    "id": "sleep-button-action",
+    "subgroup": "4f971e89-eebd-4455-a8de-9e59040e7347",
+    "setting": "96996bc0-ad50-47ec-923b-6f41874dd9eb",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "switchable-graphics-gpu-preference",
+    "subgroup": "e276e160-7cb0-43c6-b20b-73f5dce39954",
+    "setting": "a1662ab2-9d34-4e53-ba8b-2639b9e20857",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "system-cooling-policy",
+    "subgroup": "54533251-82be-4824-96c1-47b60b740d00",
+    "setting": "94d3a615-a899-4ac5-ae2b-e4d8f634367f",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "usb-hub-selective-suspend-timeout",
+    "subgroup": "2a737441-1930-4402-8d77-b2bebba308a3",
+    "setting": "0853a681-27c8-4100-a2fd-82013e970683",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 100000
+  },
+  {
+    "id": "usb-selective-suspend",
+    "subgroup": "2a737441-1930-4402-8d77-b2bebba308a3",
+    "setting": "48e6b7a6-50f5-4782-a5d4-53bb8f07e226",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "usb3-link-power-management",
+    "subgroup": "2a737441-1930-4402-8d77-b2bebba308a3",
+    "setting": "d4e98f31-5ffe-4ce1-be31-1b38b384c009",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  },
+  {
+    "id": "wireless-power-mode",
+    "subgroup": "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1",
+    "setting": "12bbebe6-58d6-4636-95bb-3217ef867c1a",
+    "ac": true,
+    "dc": true,
+    "min": 0,
+    "max": 4294967295
+  }
+]
