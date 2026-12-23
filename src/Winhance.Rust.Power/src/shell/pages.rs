@@ -5,9 +5,11 @@ use crate::catalog::{self, Entry};
 use crate::editor::Setting;
 use crate::model::{Plan, Snapshot, difference};
 use crate::rules::Change;
+use crate::software::{self, Task, Way};
 use crate::theme::Tone;
+use crate::tweaks::{self, Place, Tweak};
 use crate::ui::{Card, Control, Item, Kind};
-use crate::{options, power, system};
+use crate::{App, options, power, system};
 use winhance_power::Guid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,14 +19,20 @@ pub enum Page {
     Processor,
     Screens,
     Automation,
+    Privacy,
+    Customize,
+    Apps,
     Settings,
 }
-pub const PAGES: [Page; 6] = [
+pub const PAGES: [Page; 9] = [
     Page::Plans,
     Page::Energy,
     Page::Processor,
     Page::Screens,
     Page::Automation,
+    Page::Privacy,
+    Page::Customize,
+    Page::Apps,
     Page::Settings,
 ];
 impl Page {
@@ -38,6 +46,9 @@ impl Page {
             Self::Processor => "\u{E950}",
             Self::Screens => "\u{E7F4}",
             Self::Automation => "\u{E945}",
+            Self::Privacy => "\u{EA18}",
+            Self::Customize => "\u{E771}",
+            Self::Apps => "\u{E71D}",
             Self::Settings => "\u{E713}",
         }
     }
@@ -48,12 +59,17 @@ impl Page {
             Self::Processor => "Processador",
             Self::Screens => "Ecrãs",
             Self::Automation => "Automação",
+            Self::Privacy => "Privacidade",
+            Self::Customize => "Personalizar",
+            Self::Apps => "Aplicações",
             Self::Settings => "Definições",
         }
     }
     pub fn title(self) -> &'static str {
         match self {
             Self::Plans => "Planos de energia",
+            Self::Privacy => "Privacidade e segurança",
+            Self::Apps => "Aplicações e funcionalidades",
             other => other.name(),
         }
     }
@@ -64,12 +80,30 @@ impl Page {
             Self::Processor => "Velocidade, boost e núcleos de cada plano",
             Self::Screens => "Frequência de cada ecrã em cada plano",
             Self::Automation => "Mude de plano com o carregador, a bateria e as aplicações",
+            Self::Privacy => "O que o Windows recolhe, mostra e partilha",
+            Self::Customize => "Explorador, barra de tarefas, menu Iniciar e tema",
+            Self::Apps => "Instale ou remova aplicações e componentes do Windows",
             Self::Settings => "Aspeto, arranque, atalhos do ícone e cópias",
         }
     }
     /// Pages without commands start right below the title.
     pub fn has_commands(self) -> bool {
-        self.per_plan() || self == Self::Plans
+        self.searchable() || self == Self::Plans
+    }
+    pub fn searchable(self) -> bool {
+        self.per_plan() || self.option_page() || self == Self::Apps
+    }
+    pub fn option_page(self) -> bool {
+        matches!(self, Self::Privacy | Self::Customize)
+    }
+    /// Parts of the longer pages.
+    pub fn tabs(self) -> &'static [&'static str] {
+        match self {
+            Self::Privacy => &["Windows", "Inteligência artificial"],
+            Self::Customize => &["Explorador", "Barra de tarefas", "Menu Iniciar", "Tema"],
+            Self::Apps => &["Do Windows", "Funcionalidades", "Outras"],
+            _ => &[],
+        }
     }
     /// These pages show the values of one chosen plan.
     pub fn per_plan(self) -> bool {
@@ -80,7 +114,32 @@ impl Page {
 /// Every value field has the same width, so the two columns line up on all cards.
 const FIELD: i32 = 190;
 
-pub fn build(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    All,
+    Installed,
+    Missing,
+}
+pub const FILTERS: [Filter; 3] = [Filter::All, Filter::Installed, Filter::Missing];
+impl Filter {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "Todas",
+            Self::Installed => "Instaladas",
+            Self::Missing => "Por instalar",
+        }
+    }
+}
+
+pub fn build(app: &App) -> Vec<Item> {
+    let search = app.search.trim().to_lowercase();
+    match app.page {
+        Page::Privacy | Page::Customize => options_page(app.page, &app.data, &search, app.tab),
+        Page::Apps => software_page(app, &search),
+        page => content(page, &app.data, &search, app.light),
+    }
+}
+fn content(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> {
     let search = search.trim().to_lowercase();
     if page.per_plan() && !search.is_empty() {
         return settings(data, |entry| {
@@ -95,7 +154,221 @@ pub fn build(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item
         Page::Processor => settings(data, Entry::processor),
         Page::Screens => screens(data),
         Page::Automation => automation(data),
-        Page::Settings => preferences(data, light),
+        _ => preferences(data, light),
+    }
+}
+
+/// Groups keep the position of their first card.
+fn grouped<'a>(cards: impl Iterator<Item = (&'a str, Card)>, empty: &str) -> Vec<Item> {
+    let mut groups: Vec<(&str, Vec<Item>)> = Vec::new();
+    for (name, card) in cards {
+        match groups.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, cards)) => cards.push(Item::Card(card)),
+            None => groups.push((name, vec![Item::Card(card)])),
+        }
+    }
+    if groups.is_empty() {
+        return vec![Item::Empty(empty.into())];
+    }
+    groups
+        .into_iter()
+        .flat_map(|(name, cards)| std::iter::once(Item::Group(name.into())).chain(cards))
+        .collect()
+}
+
+fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize) -> Vec<Item> {
+    let here = |tweak: &&&'static Tweak| {
+        if !search.is_empty() {
+            return [&tweak.title, &tweak.detail, &tweak.group]
+                .iter()
+                .any(|text| text.to_lowercase().contains(search));
+        }
+        match (page, tweak.page) {
+            (Page::Privacy, Place::Privacy) => tab == usize::from(tweak.intelligence()),
+            (Page::Customize, Place::Explorer) => tab == 0,
+            (Page::Customize, Place::Taskbar) => tab == 1,
+            (Page::Customize, Place::Start) => tab == 2,
+            (Page::Customize, Place::Theme) => tab == 3,
+            _ => false,
+        }
+    };
+    let cards = tweaks::all().iter().filter(here);
+    grouped(
+        cards.map(|tweak| (&*tweak.group, tweak_card(tweak, data))),
+        "Nenhuma opção corresponde à pesquisa.",
+    )
+}
+fn tweak_icon(tweak: &Tweak) -> &'static str {
+    let id = &*tweak.id;
+    let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
+    match tweak.page {
+        _ if has(&["lock-screen", "uac", "security", "defender"]) => "\u{E72E}",
+        _ if has(&["edge"]) => "\u{E774}",
+        _ if tweak.intelligence() => "\u{E99A}",
+        _ if has(&["search"]) => "\u{E721}",
+        _ if has(&["speech", "voice"]) => "\u{E720}",
+        _ if has(&["location"]) => "\u{E819}",
+        _ if has(&["camera"]) => "\u{E722}",
+        _ if has(&["inking", "typing"]) => "\u{E76D}",
+        _ if has(&["diagnos", "telemetry", "feedback"]) => "\u{E9D9}",
+        _ if has(&["timeline", "history", "activity", "recent"]) => "\u{E81C}",
+        _ if has(&["notif", "suggest", "content", "advert", "ads-"]) => "\u{EA8F}",
+        Place::Privacy => "\u{EA18}",
+        _ if has(&["desktop-icon", "folder", "nav-"]) => "\u{E8B7}",
+        _ if has(&["context-menu", "ownership"]) => "\u{E8FD}",
+        _ if has(&["date", "week", "decimal", "separator", "measure"]) => "\u{E787}",
+        Place::Explorer => "\u{EC50}",
+        Place::Taskbar => "\u{E90E}",
+        Place::Start => "\u{E80A}",
+        Place::Theme => "\u{E790}",
+    }
+}
+fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
+    let id = &*tweak.id;
+    let now = data.tweaks.get(id);
+    let blocked = data.tweaks.blocked(tweak);
+    let admin = tweak.admin();
+    let mut pills = Vec::new();
+    if admin {
+        pills.push((Tone::Warn, "Administrador"));
+    }
+    if tweak.choice {
+        pills.push((Tone::Accent, "Preferência"));
+    }
+    let recommended = now.is_some() && now == tweak.recommended;
+    let default = now.is_some() && now == tweak.default;
+    if recommended {
+        pills.push((Tone::Good, "Recomendado"));
+    }
+    if default {
+        pills.push((Tone::Plain, "Predefinição"));
+    }
+    if now.is_none() {
+        pills.push((Tone::Plain, "Personalizado"));
+    }
+    let note = match &blocked {
+        Some(reason) => format!(". {reason}"),
+        None if admin => ". Pede autorização de administrador".into(),
+        None => String::new(),
+    };
+    let mut controls = Vec::new();
+    if tweak.toggle {
+        let on = now == Some(1);
+        let toggle = Control::toggle(on, &tweak.title, Cmd::Tweak(id, usize::from(!on)));
+        let name = format!("{}{note}", toggle.name);
+        controls.push(toggle.named(name));
+    } else {
+        for (glyph, tone, same, wanted, word) in [
+            (
+                "\u{E735}",
+                Tone::Good,
+                recommended,
+                tweak.recommended,
+                "recomendada",
+            ),
+            (
+                "\u{E7A7}",
+                Tone::Plain,
+                default,
+                tweak.default,
+                "predefinida",
+            ),
+        ] {
+            let real = |state: &usize| tweak.names().any(|(known, _)| known == *state);
+            if let Some(state) = wanted.filter(real) {
+                let name = tweak.state_name(Some(state));
+                let text = format!("{}: usar a opção {word}, {name}", tweak.title);
+                let icon = Control::icon(glyph, tone, text, Cmd::Tweak(id, state));
+                controls.push(icon.enabled(!same));
+            }
+        }
+        let text = tweak.state_name(now).to_owned();
+        let name = format!("{}: {text}{note}", tweak.title);
+        controls.push(Control::combo(text, 230, Cmd::PickTweak(id)).named(name));
+    }
+    if blocked.is_some() {
+        controls = controls.into_iter().map(|c| c.enabled(false)).collect();
+    }
+    Card {
+        icon: tweak_icon(tweak),
+        title: tweak.title.clone(),
+        detail: tweak.detail.clone(),
+        pills,
+        warning: blocked.unwrap_or_default(),
+        controls,
+    }
+}
+
+fn software_page(app: &App, search: &str) -> Vec<Item> {
+    let none = software::Found::default();
+    let found = app.apps.found.as_ref().unwrap_or(&none);
+    let here = |item: &&'static software::App| {
+        let text = [&item.name, &item.detail, &item.group];
+        if search.is_empty() {
+            item.kind as usize == app.tab
+        } else {
+            text.iter().any(|text| text.to_lowercase().contains(search))
+        }
+    };
+    let cards = software::all().iter().filter(here).filter_map(|item| {
+        let state = found.installed(item);
+        let hidden = match app.filter {
+            Filter::All => false,
+            Filter::Installed => state == Some(false),
+            Filter::Missing => state == Some(true),
+        };
+        (!hidden).then(|| (&*item.group, software_card(item, state, app.apps.work)))
+    });
+    grouped(cards, "Nenhuma aplicação corresponde a esta escolha.")
+}
+fn software_card(
+    item: &'static software::App,
+    state: Option<bool>,
+    work: Option<&'static str>,
+) -> Card {
+    let mut pills = vec![match state {
+        Some(true) => (Tone::Good, "Instalada"),
+        Some(false) => (Tone::Plain, "Não instalada"),
+        None => (Tone::Plain, "A verificar…"),
+    }];
+    if item.last && state == Some(true) {
+        pills.push((Tone::Warn, "Sem reinstalação"));
+    }
+    if work == Some(&*item.id) {
+        pills.push((Tone::Accent, "Em curso…"));
+    }
+    let mut controls = Vec::new();
+    if let Some(installed) = state {
+        let task = if installed {
+            Task::Remove
+        } else {
+            Task::Install
+        };
+        let (text, glyph) = match (task, item.way(task)) {
+            (_, Way::None) => ("", ""),
+            (_, Way::Site) => ("Página", "\u{E774}"),
+            (Task::Remove, _) => ("Remover", "\u{E74D}"),
+            (Task::Install, _) => ("Instalar", "\u{E896}"),
+        };
+        if !text.is_empty() {
+            controls.push(
+                Control::button(text, glyph, Cmd::Software(task, &item.id))
+                    .named(format!("{text}: {}", item.name))
+                    .enabled(work.is_none()),
+            );
+        }
+    }
+    Card {
+        icon: match item.kind {
+            software::Kind::Windows => "\u{E71D}",
+            software::Kind::Feature => "\u{E950}",
+            software::Kind::Other => "\u{E7B8}",
+        },
+        title: item.name.clone(),
+        detail: item.detail.clone(),
+        pills,
+        warning: String::new(),
+        controls,
     }
 }
 
@@ -207,9 +480,8 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
             "O Windows não devolveu o plano ativo. Prima F5 para tentar de novo.".into(),
         )];
     };
-    // Groups keep the position of their first setting.
-    let mut groups: Vec<(&str, Vec<Item>)> = Vec::new();
-    for entry in catalog::all().iter().filter(|entry| keep(entry)) {
+    let cards = catalog::all().iter().filter(|entry| keep(entry));
+    let cards = cards.filter_map(|entry| {
         let card = if entry.toggle {
             let state = data.system.iter().find(|state| state.id == entry.id);
             state.map(|state| system_card(state, entry))
@@ -217,23 +489,9 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
             let setting = data.settings.iter().find(|s| s.id == entry.id);
             setting.map(|setting| setting_card(plan, setting, entry, data))
         };
-        let Some(card) = card.map(Item::Card) else {
-            continue;
-        };
-        match groups.iter_mut().find(|(name, _)| *name == entry.section()) {
-            Some((_, cards)) => cards.push(card),
-            None => groups.push((entry.section(), vec![card])),
-        }
-    }
-    if groups.is_empty() {
-        return vec![Item::Empty(
-            "Nenhuma definição corresponde à pesquisa.".into(),
-        )];
-    }
-    groups
-        .into_iter()
-        .flat_map(|(name, cards)| std::iter::once(Item::Group(name.into())).chain(cards))
-        .collect()
+        card.map(|card| (entry.section(), card))
+    });
+    grouped(cards, "Nenhuma definição corresponde à pesquisa.")
 }
 
 /// These options do not belong to a plan, so the card says so.
@@ -637,8 +895,8 @@ mod tests {
     #[test]
     fn every_supported_setting_is_on_exactly_one_page() {
         let data = sample();
-        let energy = build(Page::Energy, &data, "", false);
-        let cpu = build(Page::Processor, &data, "", false);
+        let energy = content(Page::Energy, &data, "", false);
+        let cpu = content(Page::Processor, &data, "", false);
         let shown = cards(&energy).len() + cards(&cpu).len();
         assert_eq!(shown, data.settings.len() + data.system.len());
         assert!(shown > 20, "{shown}");
@@ -651,10 +909,10 @@ mod tests {
     fn search_finds_text_across_both_pages() {
         let data = sample();
         for page in [Page::Energy, Page::Processor] {
-            let found = build(page, &data, " NÚCLEOS ", false);
+            let found = content(page, &data, " NÚCLEOS ", false);
             assert_eq!(cards(&found).len(), 2);
         }
-        let none = build(Page::Energy, &data, "zzz", false);
+        let none = content(Page::Energy, &data, "zzz", false);
         assert!(matches!(none.as_slice(), [Item::Empty(_)]));
     }
 
@@ -672,13 +930,58 @@ mod tests {
                 .into(),
             ..Default::default()
         });
+        let mut app = view(data);
         for page in PAGES {
-            for card in cards(&build(page, &data, "", true)) {
-                for control in &card.controls {
-                    assert!(!control.name.is_empty(), "{:?} {}", page, card.title);
+            for tab in 0..page.tabs().len().max(1) {
+                (app.page, app.tab) = (page, tab);
+                let items = build(&app);
+                assert!(!cards(&items).is_empty(), "{page:?} {tab}");
+                for card in cards(&items) {
+                    for control in &card.controls {
+                        assert!(!control.name.is_empty(), "{page:?} {}", card.title);
+                    }
                 }
             }
         }
+    }
+
+    fn view(data: Snapshot) -> App {
+        App {
+            page: Page::Plans,
+            light: false,
+            search: String::new(),
+            data,
+            notice: None,
+            tab: 0,
+            filter: Filter::All,
+            apps: Default::default(),
+            explorer: false,
+        }
+    }
+    #[test]
+    fn every_option_and_app_is_on_exactly_one_tab() {
+        let mut app = view(sample());
+        let mut count = |page: Page| -> usize {
+            let tabs = 0..page.tabs().len();
+            tabs.map(|tab| {
+                (app.page, app.tab) = (page, tab);
+                cards(&build(&app)).len()
+            })
+            .sum()
+        };
+        let options = count(Page::Privacy) + count(Page::Customize);
+        assert_eq!(options, tweaks::all().len());
+        assert_eq!(count(Page::Apps), software::all().len());
+    }
+    #[test]
+    fn search_covers_all_tabs_and_filters_apps() {
+        let mut app = view(sample());
+        app.page = Page::Apps;
+        app.search = "notepad++".into();
+        assert_eq!(cards(&build(&app)).len(), 1);
+        app.page = Page::Customize;
+        app.search = "ecrã de bloqueio".into();
+        assert!(!cards(&build(&app)).is_empty());
     }
 
     #[test]

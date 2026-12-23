@@ -42,7 +42,7 @@ strip = "symbols"
 panic = "abort"
 
 [features]
-shell = ["windows-sys/Win32_UI_Controls_Dialogs","windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_KeyboardAndMouse", "windows-sys/Win32_Graphics_Dwm"]
+shell = ["windows-sys/Win32_Security_Authorization", "windows-sys/Win32_UI_Controls_Dialogs","windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_HiDpi", "windows-sys/Win32_UI_Input_KeyboardAndMouse", "windows-sys/Win32_Graphics_Dwm"]
 
 [[bin]]
 name = "winhance_shell"

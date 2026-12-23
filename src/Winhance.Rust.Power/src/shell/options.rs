@@ -190,7 +190,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.20";
+pub const VERSION: &str = "26.06.12.23.1";
 pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {
@@ -336,7 +336,7 @@ pub fn recover(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
     edit.persist(path, || true)?;
     Ok(Some("Perfis recuperados. Ative o plano para os aplicar."))
 }
-fn confirm(h: HWND, text: &str) -> bool {
+pub fn confirm(h: HWND, text: &str) -> bool {
     unsafe {
         MessageBoxW(
             h,

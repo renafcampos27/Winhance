@@ -2,9 +2,11 @@
 //! plans, rules and options modules, which verify and save.
 use super::*;
 use crate::model::{Screen, Snapshot};
-use crate::pages::Page;
+use crate::pages::{FILTERS, Page};
 use crate::rules::Change;
+use crate::software::{self, Event, Task, Way};
 use crate::theme::Tone;
+use crate::tweaks;
 use crate::ui::{Choice, choice};
 use serde_json::json;
 use std::cell::Cell;
@@ -31,6 +33,14 @@ pub enum Cmd {
     Preference(&'static str),
     /// An option of the whole PC. Windows asks for administrator rights.
     System(&'static str, bool),
+    Tab(usize),
+    Tweak(&'static str, usize),
+    PickTweak(&'static str),
+    RestartExplorer,
+    PickFilter,
+    Software(Task, &'static str),
+    /// The background lists or an installation have news.
+    AppNews,
     Value(Guid, &'static str, bool),
     Set(Guid, &'static str, bool, u32),
     Choose(Guid, &'static str, bool),
@@ -58,11 +68,22 @@ impl Cmd {
             other => other,
         }
     }
+    /// Two states of the same switch or button.
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tweak(a, _), Self::Tweak(b, _))
+            | (Self::System(a, _), Self::System(b, _))
+            | (Self::Software(_, a), Self::Software(_, b)) => a == b,
+            _ => self == other,
+        }
+    }
     /// Commands that never write, so tests can use them off screen.
     fn harmless(&self) -> bool {
         matches!(
             self,
             Self::Go(_)
+                | Self::Tab(_)
+                | Self::AppNews
                 | Self::Search
                 | Self::Refresh
                 | Self::Sync(_)
@@ -77,7 +98,12 @@ impl Cmd {
     fn only_opens_a_menu(&self) -> bool {
         matches!(
             self,
-            Self::PickPlan | Self::Choose(..) | Self::Quick | Self::More
+            Self::PickPlan
+                | Self::Choose(..)
+                | Self::PickTweak(_)
+                | Self::PickFilter
+                | Self::Quick
+                | Self::More
         )
     }
 }
@@ -94,6 +120,11 @@ enum Outcome {
 thread_local! {
     static QUEUE: RefCell<VecDeque<(Cmd, usize)>> = const { RefCell::new(VecDeque::new()) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    static FAILURES: Cell<u32> = const { Cell::new(0) };
+}
+/// How many commands failed since the window opened.
+pub fn failures() -> u32 {
+    FAILURES.get()
 }
 pub fn post(cmd: Cmd, anchor: HWND) {
     QUEUE.with_borrow_mut(|q| q.push_back((cmd, anchor as usize)));
@@ -107,11 +138,23 @@ pub fn drain(main: HWND) {
     while let Some((cmd, anchor)) = QUEUE.with_borrow_mut(VecDeque::pop_front) {
         let menus = test_option("--menus").is_some() && cmd.only_opens_a_menu();
         if offscreen() && !cmd.harmless() && !menus {
+            if test_option("--simulate").is_some() {
+                simulate(main, &cmd);
+            }
             continue;
         }
         run(main, cmd, anchor as HWND);
     }
     BUSY.set(false);
+}
+
+/// Off-screen checks see the window after a change without changing Windows.
+fn simulate(main: HWND, cmd: &Cmd) {
+    if let Cmd::Tweak(id, state) = cmd {
+        with(|app| app.data.tweaks.pretend(id, *state));
+        notice(Tone::Good, format!("Simulado: {id} = {state}"));
+        refresh_window(main, true);
+    }
 }
 
 pub fn preferences_path() -> Result<PathBuf, String> {
@@ -133,10 +176,13 @@ pub fn capture(fresh_screens: bool) {
 
 fn run(main: HWND, cmd: Cmd, anchor: HWND) {
     let page = with(|app| app.page);
-    let keep = !matches!(cmd, Cmd::Go(_) | Cmd::Edit(_) | Cmd::Search);
-    if !matches!(cmd, Cmd::Sync(_) | Cmd::Search) {
+    let keep = !matches!(cmd, Cmd::Go(_) | Cmd::Edit(_) | Cmd::Search | Cmd::Tab(_));
+    let quiet = matches!(cmd, Cmd::Sync(_) | Cmd::Search | Cmd::AppNews | Cmd::Tab(_));
+    // The note about running work stays until the work ends.
+    if !quiet && with(|app| app.apps.work.is_none()) {
         with(|app| app.notice = None);
     }
+    let focus = unsafe { GetFocus() };
     match execute(main, cmd, anchor) {
         Ok(Outcome::Nothing | Outcome::Redraw) => {}
         Ok(Outcome::Done(text)) => {
@@ -148,11 +194,19 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             notice(Tone::Good, text);
         }
         Err(error) => {
+            FAILURES.set(FAILURES.get() + 1);
             capture(false);
             notice(Tone::Bad, error);
         }
     }
     refresh_window(main, keep && page == with(|app| app.page));
+    // Dialogs and the authorization request leave no control in use.
+    unsafe {
+        let now = GetFocus();
+        if (now.is_null() || now == main) && IsChild(main, focus) != 0 {
+            ui::focus_still(focus);
+        }
+    }
 }
 fn notice(tone: Tone, text: String) {
     if !text.is_empty() {
@@ -291,11 +345,57 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
     let done = |text: &str| Ok(Outcome::Done(text.into()));
     match cmd {
         Cmd::Go(page) => {
+            ui::clear_search();
             with(|app| {
                 app.page = page;
+                app.tab = 0;
                 app.search.clear();
             });
         }
+        Cmd::Tab(tab) => {
+            ui::clear_search();
+            with(|app| {
+                app.tab = tab;
+                app.search.clear();
+            });
+        }
+        Cmd::Tweak(id, state) => {
+            let change = tweaks::change(main, id, state)?;
+            with(|app| app.explorer |= change.explorer);
+            return done(&change.text);
+        }
+        Cmd::PickTweak(id) => {
+            let tweak = tweaks::find(id).ok_or("Opção desconhecida")?;
+            let now = with(|app| app.data.tweaks.get(id));
+            let states: Vec<_> = tweak.names().collect();
+            let items: Vec<_> = states
+                .iter()
+                .map(|(state, name)| choice(*name, now == Some(*state)))
+                .collect();
+            if let Some(index) = ui::menu(main, anchor, false, &items)
+                && now != Some(states[index].0)
+            {
+                return execute(main, Cmd::Tweak(id, states[index].0), anchor);
+            }
+        }
+        Cmd::RestartExplorer => {
+            let text = "Reiniciar o Explorador? A barra de tarefas desaparece por instantes e as janelas de pastas são fechadas.";
+            if !options::confirm(main, text) {
+                return Ok(Outcome::Nothing);
+            }
+            tweaks::restart_explorer()?;
+            with(|app| app.explorer = false);
+            return done("O Explorador foi reiniciado.");
+        }
+        Cmd::PickFilter => {
+            let now = with(|app| app.filter);
+            let items = FILTERS.map(|filter| choice(filter.name(), filter == now));
+            if let Some(index) = ui::menu(main, anchor, false, &items) {
+                with(|app| app.filter = FILTERS[index]);
+            }
+        }
+        Cmd::Software(task, id) => return software_task(main, task, id),
+        Cmd::AppNews => app_news(),
         Cmd::Edit(plan) => {
             let screens = with(|app| std::mem::take(&mut app.data.screens));
             let data = Snapshot::capture(Some(plan), Some(screens));
@@ -315,6 +415,9 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::Search => with(|app| app.search = ui::text_of(anchor)),
         Cmd::Refresh => {
             capture(true);
+            if with(|app| app.page) == Page::Apps {
+                software::scan(main, true);
+            }
             notice(Tone::Good, "Valores lidos novamente do Windows.".into());
         }
         Cmd::Sync(screens) => capture(screens),
@@ -492,6 +595,74 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
     Ok(Outcome::Redraw)
 }
 
+fn software_task(main: HWND, task: Task, id: &str) -> Result<Outcome, String> {
+    let item = software::find(id).ok_or("Aplicação desconhecida")?;
+    if with(|app| app.apps.work.is_some()) {
+        return Err("Espere que a operação em curso termine.".into());
+    }
+    match item.way(task) {
+        Way::None => return Ok(Outcome::Nothing),
+        Way::Settings => {
+            options::open_target(main, "ms-settings:appsfeatures")?;
+            return Ok(Outcome::Nothing);
+        }
+        Way::Site => {
+            options::open_target(main, item.site.as_deref().ok_or("Sem página")?)?;
+            return Ok(Outcome::Nothing);
+        }
+        Way::Admin | Way::Winget => {}
+    }
+    if !options::confirm(main, &item.question(task)) {
+        return Ok(Outcome::Nothing);
+    }
+    software::start(main, item, task)?;
+    with(|app| app.apps.work = Some(&item.id));
+    let word = if task == Task::Install {
+        "instalar"
+    } else {
+        "remover"
+    };
+    notice(
+        Tone::Accent,
+        format!("A {word} {}. Pode continuar a usar a janela.", item.name),
+    );
+    Ok(Outcome::Redraw)
+}
+fn app_news() {
+    for event in software::take() {
+        let end = match &event {
+            Event::Finished(item, task, result) => Some((*item, *task, result.clone())),
+            _ => None,
+        };
+        with(|app| app.apps.found.get_or_insert_default().add(event));
+        let Some((item, task, result)) = end else {
+            continue;
+        };
+        let wanted = task == Task::Install;
+        let seen = with(|app| {
+            app.apps.work = None;
+            let found = app.apps.found.as_ref();
+            found.and_then(|found| found.installed(item))
+        });
+        let word = if wanted { "instalada" } else { "removida" };
+        let name = &item.name;
+        let (tone, text) = match result {
+            Err(error) => (Tone::Bad, format!("{name}: não ficou {word}. {error}.")),
+            Ok(restart) if restart || item.reboot => {
+                (Tone::Good, format!("{name}: reinicie o PC para terminar."))
+            }
+            Ok(_) if seen == Some(!wanted) => (
+                Tone::Bad,
+                format!("{name}: o pedido terminou, mas o Windows não confirma que ficou {word}."),
+            ),
+            Ok(_) => (Tone::Good, format!("{name}: {word}.")),
+        };
+        crate::history::option(&text);
+        with(|app| app.notice = None);
+        notice(tone, text);
+    }
+}
+
 fn add_app(main: HWND, anchor: HWND, path: String) -> Result<Outcome, String> {
     // The new entry starts with the active plan and is changed on its own card.
     let plan = required_active()?;
@@ -574,6 +745,7 @@ fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
         choice("Procurar novas versões no GitHub", false),
         choice("", false),
         choice("Histórico de energia", false),
+        choice("Histórico de opções e aplicações", false),
         choice("Comparar os planos com o Windows…", false),
         choice("", false),
         choice("Sair do Winhance e fechar o ícone", false),
@@ -588,8 +760,15 @@ fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
             }
             options::open_target(main, log.to_str().ok_or("Caminho inválido")?)?;
         }
-        Some(4) => review::show(main)?,
-        Some(6) => unsafe {
+        Some(4) => {
+            let log = history::options_log().map_err(|e| e.to_string())?;
+            if !log.is_file() {
+                return Ok(Outcome::Done("Ainda não há mudanças registadas.".into()));
+            }
+            options::open_target(main, log.to_str().ok_or("Caminho inválido")?)?;
+        }
+        Some(5) => review::show(main)?,
+        Some(7) => unsafe {
             let tray = FindWindowW(w!("WinhanceRustResidentV1"), null());
             if !tray.is_null() {
                 PostMessageW(tray, WM_CLOSE, 0, 0);

@@ -43,10 +43,22 @@ pub fn record(text: &str) {
     if cfg!(test) {
         return;
     }
-    let _ = energy_log().and_then(|path| append(&path, text));
+    let _ = energy_log().and_then(|path| append(&path, "Histórico de energia do Winhance", text));
+}
+/// Changes made on the Privacy, Customize and Apps pages.
+#[allow(dead_code)]
+pub fn options_log() -> io::Result<PathBuf> {
+    Ok(energy_log()?.with_file_name("OptionsHistory.txt"))
+}
+#[allow(dead_code)]
+pub fn option(text: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = options_log().and_then(|path| append(&path, "Histórico de opções do Winhance", text));
 }
 
-fn append(path: &Path, text: &str) -> io::Result<()> {
+fn append(path: &Path, heading: &str, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         reject_reparse_point(dir)?;
         fs::create_dir_all(dir)?;
@@ -61,7 +73,7 @@ fn append(path: &Path, text: &str) -> io::Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if file.metadata()?.len() == 0 {
-        file.write_all("\u{feff}Histórico de energia do Winhance\r\n\r\n".as_bytes())?;
+        file.write_all(format!("\u{feff}{heading}\r\n\r\n").as_bytes())?;
     }
     let mut now = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut now) };
@@ -90,12 +102,12 @@ fn energy_log_appends_and_rotates() {
     ));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("EnergyHistory.txt");
-    append(&path, "um").unwrap();
-    append(&path, "dois\nlinhas").unwrap();
+    append(&path, "Título", "um").unwrap();
+    append(&path, "Título", "dois\nlinhas").unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("] um\r\n[") && text.ends_with("] dois linhas\r\n"));
     fs::write(&path, vec![b'x'; LIMIT as usize + 1]).unwrap();
-    append(&path, "novo").unwrap();
+    append(&path, "Título", "novo").unwrap();
     assert!(fs::metadata(&path).unwrap().len() < 200);
     assert!(path.with_extension("old.txt").is_file());
     fs::remove_dir_all(dir).unwrap();

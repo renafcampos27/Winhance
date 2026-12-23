@@ -39,7 +39,7 @@ pub struct Palette {
     pub bad: u32,
     pub bad_back: u32,
     pub pill: u32,
-    pub sections: [u32; 6],
+    pub sections: [u32; 9],
 }
 
 const DARK: Palette = Palette {
@@ -64,7 +64,9 @@ const DARK: Palette = Palette {
     bad: 0xff99a4,
     bad_back: 0x442726,
     pill: 0x3e3e3e,
-    sections: [0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0xbdbdbd],
+    sections: [
+        0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0x8fd16f, 0xff9fd0, 0x7fc4ff, 0xbdbdbd,
+    ],
 };
 const LIGHT: Palette = Palette {
     window: 0xf3f3f3,
@@ -88,10 +90,14 @@ const LIGHT: Palette = Palette {
     bad: 0xb3261e,
     bad_back: 0xfde7e9,
     pill: 0xefefef,
-    sections: [0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x5a5a5a],
+    sections: [
+        0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x3b6e1a, 0xa8327a, 0x00639c, 0x5a5a5a,
+    ],
 };
 
+type Sizes = HashMap<(String, [i32; 4]), (i32, i32)>;
 thread_local! {
+    static SIZES: RefCell<Sizes> = RefCell::new(HashMap::new());
     static CURRENT: Cell<Palette> = const { Cell::new(DARK) };
     static FONTS: RefCell<HashMap<(i32, bool, bool), HFONT>> = RefCell::new(HashMap::new());
 }
@@ -158,7 +164,7 @@ fn high_contrast() -> Option<Palette> {
             bad: ink,
             bad_back: back,
             pill: back,
-            sections: [ink; 6],
+            sections: [ink; 9],
         })
     }
 }
@@ -410,6 +416,21 @@ pub fn buffered(dc: HDC, area: RECT, dpi: i32, draw: impl FnOnce(&Canvas)) {
 
 /// Size in 96 dpi units. Long text wraps at the given width.
 pub fn measure(text: &str, size: i32, strong: bool, width: i32, dpi: i32) -> (i32, i32) {
+    let key = (text.to_owned(), [size, i32::from(strong), width, dpi]);
+    if let Some(known) = SIZES.with_borrow(|sizes| sizes.get(&key).copied()) {
+        return known;
+    }
+    let area = measure_now(text, size, strong, width, dpi);
+    SIZES.with_borrow_mut(|sizes| {
+        // Resizing the window asks for many widths, so start over now and then.
+        if sizes.len() > 5000 {
+            sizes.clear();
+        }
+        sizes.insert(key, area);
+    });
+    area
+}
+fn measure_now(text: &str, size: i32, strong: bool, width: i32, dpi: i32) -> (i32, i32) {
     let mut area = RECT {
         right: scale(width.max(1), dpi),
         ..Default::default()

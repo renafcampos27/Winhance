@@ -418,7 +418,8 @@ unsafe extern "system" fn window_proc(
 ) -> isize {
     let event = match message {
         ICON_MESSAGE => match lparam as u32 {
-            WM_LBUTTONDBLCLK => Some(Event::Open),
+            // One click opens the window, like other icons of Windows.
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => Some(Event::Open),
             WM_RBUTTONUP => Some(Event::Menu),
             _ => return 0,
         },
@@ -460,5 +461,22 @@ pub fn pump(receiver: Receiver<Event>, mut handle: impl FnMut(Event) -> bool) ->
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    #[test]
+    fn one_click_on_the_icon_opens_and_the_right_button_shows_the_menu() {
+        let (sender, events) = std::sync::mpsc::channel();
+        let before = WINDOW_EVENTS.with(|current| current.replace(Some(sender)));
+        for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP] {
+            unsafe { window_proc(null_mut(), ICON_MESSAGE, 0, message as isize) };
+        }
+        WINDOW_EVENTS.with(|current| current.replace(before));
+        assert!(matches!(events.try_recv(), Ok(Event::Open)));
+        assert!(matches!(events.try_recv(), Ok(Event::Menu)));
+        assert!(events.try_recv().is_err());
     }
 }

@@ -16,6 +16,8 @@ const GAP: i32 = 8;
 pub const CONTROL: i32 = 32;
 const CAPTION: i32 = 17;
 const FIRST_ID: usize = 1000;
+/// Height of the message at the bottom with its distance to the cards.
+pub const NOTICE: i32 = 48;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
@@ -42,6 +44,7 @@ pub enum Kind {
 pub enum Back {
     Window,
     Card,
+    Notice(Tone),
 }
 #[derive(Clone, Debug)]
 pub struct Control {
@@ -115,9 +118,15 @@ impl Control {
     fn edit(&self) -> bool {
         matches!(self.kind, Kind::Number { .. } | Kind::Search)
     }
+    fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+    }
     fn same_window(&self, other: &Self) -> bool {
-        self.cmd == other.cmd
-            && std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+        self.cmd == other.cmd && self.same_kind(other)
+    }
+    /// The same control with another state, such as a switch after a click.
+    fn same_place(&self, other: &Self) -> bool {
+        self.cmd.same_target(&other.cmd) && self.same_kind(other)
     }
 }
 
@@ -294,11 +303,17 @@ unsafe extern "system" fn watch<const EDIT: bool>(
                 if EDIT {
                     frame_changed(h);
                 }
-                if msg == WM_SETFOCUS {
+                // Scrolling under a pressed button would lose the click.
+                if msg == WM_SETFOCUS && !STILL.get() {
                     reveal(h);
                 }
             }
             _ => {}
+        }
+        let pressed = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
+        let still = STILL.get();
+        if pressed {
+            STILL.set(true);
         }
         let original = if EDIT {
             EDIT_PROC.get()
@@ -309,11 +324,26 @@ unsafe extern "system" fn watch<const EDIT: bool>(
             Some(&proc) => CallWindowProcW(std::mem::transmute(proc), h, msg, wp, lp),
             None => DefWindowProcW(h, msg, wp, lp),
         };
+        if pressed {
+            STILL.set(still);
+        }
         if EDIT && msg == WM_PAINT && GetWindowTextLengthW(h) == 0 {
             hint(h);
         }
         result
     }
+}
+thread_local! {
+    /// Set while the focus moves without the keyboard, so the page stays put.
+    static STILL: Cell<bool> = const { Cell::new(false) };
+    /// Set while the window itself empties the search box.
+    static CLEARING: Cell<bool> = const { Cell::new(false) };
+}
+/// Gives the focus to a control without scrolling to it.
+pub fn focus_still(h: HWND) {
+    let before = STILL.replace(true);
+    unsafe { SetFocus(h) };
+    STILL.set(before);
 }
 static EDIT_PROC: OnceLock<isize> = OnceLock::new();
 static BUTTON_PROC: OnceLock<isize> = OnceLock::new();
@@ -417,46 +447,90 @@ fn sync(
     first: usize,
 ) {
     let old = placed.with_borrow_mut(std::mem::take);
-    placed.set(sync_controls(parent, old, wanted, first, 0));
+    let (now, focus) = sync_controls(parent, old, wanted, first, 0);
+    placed.set(now);
+    if let Some(focus) = focus {
+        focus_still(focus);
+    }
 }
-/// Keeps existing windows when only values changed, so focus is never lost.
+/// Finds the current window of each wanted control, first by its exact command.
+fn pair_up(old: &[Placed], wanted: &[(Control, Rect)]) -> Vec<Option<usize>> {
+    let mut used = vec![false; old.len()];
+    let mut pairs = vec![None; wanted.len()];
+    let tests: [fn(&Control, &Control) -> bool; 2] = [Control::same_window, Control::same_place];
+    for same in tests {
+        for (index, (control, _)) in wanted.iter().enumerate() {
+            if pairs[index].is_some() {
+                continue;
+            }
+            // Most controls are still in the same position.
+            let near = Some(index).filter(|i| *i < old.len());
+            let found = near
+                .into_iter()
+                .chain(0..old.len())
+                .find(|i| !used[*i] && same(&old[*i].control, control));
+            if let Some(found) = found {
+                used[found] = true;
+                pairs[index] = Some(found);
+            }
+        }
+    }
+    pairs
+}
+/// Keeps the windows of the controls that stay, so a click that is under way
+/// and the focus are never lost. Returns the control that should get the focus
+/// when the one that had it is gone.
 fn sync_controls(
     parent: HWND,
-    mut old: Vec<Placed>,
+    old: Vec<Placed>,
     wanted: Vec<(Control, Rect)>,
     first: usize,
     scroll: i32,
-) -> Vec<Placed> {
+) -> (Vec<Placed>, Option<HWND>) {
     unsafe {
         let dpi = GetDpiForWindow(parent) as i32;
         let focus = GetFocus();
-        let focused = old
-            .iter()
-            .find(|p| p.hwnd == focus)
-            .map(|p| p.control.clone());
-        let reuse = old.len() == wanted.len()
-            && old
-                .iter()
-                .zip(&wanted)
-                .all(|(p, (c, _))| p.control.same_window(c));
-        if !reuse {
-            for p in old.drain(..) {
-                DestroyWindow(p.hwnd);
-                CONTROLS.with_borrow_mut(|c| c.remove(&(p.hwnd as usize)));
-                if !p.label.is_null() {
-                    DestroyWindow(p.label);
-                }
+        let pairs = pair_up(&old, &wanted);
+        let in_order =
+            old.len() == wanted.len() && pairs.iter().enumerate().all(|(i, pair)| *pair == Some(i));
+        let mut lost = None;
+        for (index, p) in old.iter().enumerate() {
+            if pairs.contains(&Some(index)) {
+                continue;
+            }
+            if p.hwnd == focus {
+                lost = Some(index);
+            }
+            DestroyWindow(p.hwnd);
+            CONTROLS.with_borrow_mut(|c| c.remove(&(p.hwnd as usize)));
+            if !p.label.is_null() {
+                DestroyWindow(p.label);
             }
         }
-        let mut result = Vec::with_capacity(wanted.len());
+        let mut result: Vec<Placed> = Vec::with_capacity(wanted.len());
+        // The window order is also the order of the Tab key.
+        let mut above = HWND_TOP;
         for (index, (control, area)) in wanted.into_iter().enumerate() {
-            let (hwnd, label, before) = if reuse {
-                let p = &old[index];
-                (p.hwnd, p.label, Some(&p.control))
-            } else {
-                let (hwnd, label) = create(parent, first + index, &control);
-                (hwnd, label, None)
+            let (hwnd, label, before) = match pairs[index] {
+                Some(found) => {
+                    let p = &old[found];
+                    (p.hwnd, p.label, Some(&p.control))
+                }
+                None => {
+                    let (hwnd, label) = create(parent, first + index, &control);
+                    (hwnd, label, None)
+                }
             };
+            if !in_order {
+                SetWindowLongPtrW(hwnd, GWLP_ID, (first + index) as isize);
+                for h in [label, hwnd] {
+                    if !h.is_null() {
+                        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                        SetWindowPos(h, above, 0, 0, 0, 0, keep);
+                        above = h;
+                    }
+                }
+            }
             CONTROLS.with_borrow_mut(|c| c.insert(hwnd as usize, control.clone()));
             if let Kind::Number { value, .. } = control.kind {
                 // Never overwrite what is being typed.
@@ -464,7 +538,9 @@ fn sync_controls(
                     SetWindowTextW(hwnd, wide(&value.to_string()).as_ptr());
                 }
             } else if before.is_some_and(|b| b.name != control.name) {
-                SetWindowTextW(hwnd, wide(&control.name).as_ptr());
+                // The spoken name of a text field is in the label before it.
+                let named = if label.is_null() { hwnd } else { label };
+                SetWindowTextW(named, wide(&control.name).as_ptr());
             }
             EnableWindow(hwnd, i32::from(control.enabled));
             let r = if control.edit() {
@@ -502,16 +578,11 @@ fn sync_controls(
                 area,
             });
         }
-        if !reuse && let Some(focused) = focused {
-            let next = result
-                .iter()
-                .find(|p| p.control.same_window(&focused))
-                .or(result.first());
-            if let Some(next) = next {
-                SetFocus(next.hwnd);
-            }
-        }
-        result
+        let next = lost.and_then(|index| {
+            let last = result.len().checked_sub(1)?;
+            Some(result[index.min(last)].hwnd)
+        });
+        (result, next)
     }
 }
 
@@ -522,6 +593,15 @@ pub fn control_of(h: HWND) -> Option<Control> {
 /// Controls outside the scrolling page: navigation, search and commands.
 pub fn set_tools(main: HWND, wanted: Vec<(Control, Rect)>) {
     sync(main, &TOOLS, wanted, 1);
+}
+/// Empties the search box. The page is built again by the caller.
+pub fn clear_search() {
+    let find = |p: &Placed| (p.control.kind == Kind::Search).then_some(p.hwnd);
+    if let Some(h) = TOOLS.with_borrow(|t| t.iter().find_map(find)) {
+        CLEARING.set(true);
+        unsafe { SetWindowTextW(h, w!("")) };
+        CLEARING.set(false);
+    }
 }
 pub fn focus_nav(index: usize) {
     if let Some(h) = TOOLS.with_borrow(|t| t.get(index).map(|p| p.hwnd)) {
@@ -566,13 +646,20 @@ pub fn layout() {
         let (old, scroll) = VIEW.with_borrow_mut(|v| {
             v.blocks = blocks;
             v.height = scale(height, dpi);
-            v.scroll = v.scroll.clamp(0, (v.height - client.bottom).max(0));
+            // The message at the bottom takes and returns this space. Near the
+            // end of the page the cards must not move because of it.
+            let spare = scale(NOTICE, dpi);
+            let end = (v.height + spare - client.bottom).max(0);
+            v.scroll = v.scroll.clamp(0, end);
             (std::mem::take(&mut v.placed), v.scroll)
         });
         SendMessageW(h, WM_SETREDRAW, 0, 0);
-        let placed = sync_controls(h, old, controls, FIRST_ID, scroll);
+        let (placed, focus) = sync_controls(h, old, controls, FIRST_ID, scroll);
         SendMessageW(h, WM_SETREDRAW, 1, 0);
         VIEW.with_borrow_mut(|v| v.placed = placed);
+        if let Some(focus) = focus {
+            focus_still(focus);
+        }
         bar(h, client.bottom);
         RedrawWindow(
             h,
@@ -806,8 +893,9 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
     };
     let dpi = unsafe { GetDpiForWindow(item.hwndItem) } as i32;
     let pal = palette();
-    let pressed = item.itemState & ODS_SELECTED != 0;
-    let hover = HOVER.get() == item.hwndItem as usize;
+    let off = !control.enabled;
+    let pressed = !off && item.itemState & ODS_SELECTED != 0;
+    let hover = !off && HOVER.get() == item.hwndItem as usize;
     let ring = item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0;
     buffered(item.hDC, item.rcItem, dpi, |c| {
         let w = unscale(item.rcItem.right, dpi);
@@ -815,10 +903,10 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
         let all = Rect::new(0, 0, w, h);
         c.fill(
             Rect::new(0, 0, w + 2, h + 2),
-            if control.back == Back::Card {
-                pal.card
-            } else {
-                pal.window
+            match control.back {
+                Back::Card => pal.card,
+                Back::Window => pal.window,
+                Back::Notice(tone) => pal.tone(tone).1,
             },
         );
         let face = if pressed || hover {
@@ -826,6 +914,9 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
         } else {
             pal.control
         };
+        // What cannot be used now has to look like it.
+        let text_ink = if off { pal.faint } else { pal.ink };
+        let mark_ink = if off { pal.faint } else { pal.soft };
         let line = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
         match control.kind {
             Kind::Nav { glyph, section, on } => {
@@ -851,17 +942,18 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
                     &control.text,
                     Rect::new(11, 0, w - 38, h),
                     14,
-                    pal.ink,
+                    text_ink,
                     false,
                     line,
                 );
-                c.icon("\u{E70D}", Rect::new(w - 26, 0, 16, h), 11, pal.soft);
+                c.icon("\u{E70D}", Rect::new(w - 26, 0, 16, h), 11, mark_ink);
             }
             Kind::Button { glyph, primary } => {
+                let primary = primary && !off;
                 let (fill, ink) = match (primary, pressed || hover) {
                     (true, false) => (pal.accent, pal.on_accent),
                     (true, true) => (pal.accent_hover, pal.on_accent),
-                    _ => (face, pal.ink),
+                    _ => (face, text_ink),
                 };
                 c.round(all, 4, fill, (!primary).then_some(pal.control_line));
                 if glyph.is_empty() {
@@ -894,13 +986,13 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
                     &control.text,
                     Rect::new(0, 0, w - 52, h),
                     14,
-                    pal.ink,
+                    text_ink,
                     false,
                     line | DT_RIGHT,
                 );
                 let track = Rect::new(w - 42, h / 2 - 10, 40, 20);
                 let size = if hover { 14 } else { 12 };
-                if on {
+                if on && !off {
                     c.round(track, 10, pal.accent, None);
                 } else {
                     c.round(track, 10, pal.card, Some(pal.faint));
@@ -909,7 +1001,7 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
                 c.round(
                     Rect::new(x - size / 2, h / 2 - size / 2, size, size),
                     7,
-                    if on { pal.on_accent } else { pal.soft },
+                    if on && !off { pal.on_accent } else { mark_ink },
                     None,
                 );
             }
@@ -967,7 +1059,7 @@ unsafe extern "system" fn page_proc(h: HWND, msg: u32, wp: usize, lp: isize) -> 
                         .find(|p| p.control.edit() && p.area.contains(x, y))
                         .map(|p| p.hwnd)
                 });
-                SetFocus(field.unwrap_or(h));
+                focus_still(field.unwrap_or(h));
                 0
             }
             WM_VSCROLL => {
@@ -1005,7 +1097,7 @@ pub fn command(wp: usize, h: HWND) {
     let code = (wp >> 16) as u32;
     match control.kind {
         Kind::Number { .. } if code == EN_KILLFOCUS => commit(h),
-        Kind::Search if code == EN_CHANGE => actions::post(control.cmd, h),
+        Kind::Search if code == EN_CHANGE && !CLEARING.get() => actions::post(control.cmd, h),
         Kind::Number { .. } | Kind::Search => {}
         _ if code == BN_CLICKED || code == BN_DOUBLECLICKED => actions::post(control.cmd, h),
         _ => {}
@@ -1151,16 +1243,34 @@ pub fn menu(main: HWND, anchor: HWND, side: bool, items: &[Choice]) -> Option<us
         } else {
             (r.left, r.bottom + 2, 0)
         };
-        let picked = TrackPopupMenu(
+        // Near the edge of the screen the menu opens above, not over the button.
+        let around = TPMPARAMS {
+            cbSize: size_of::<TPMPARAMS>() as u32,
+            rcExclude: r,
+        };
+        let picked = TrackPopupMenuEx(
             menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | align,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_VERTICAL | align,
             x,
             y,
-            0,
             main,
-            null(),
+            &around,
         );
         DestroyMenu(menu);
+        if picked == 0 {
+            // A click on the same button only closes the menu.
+            let mut msg = MSG::default();
+            let (first, last) = (WM_LBUTTONDOWN, WM_LBUTTONDOWN);
+            if PeekMessageW(&mut msg, anchor, first, last, PM_REMOVE) == 0 {
+                PeekMessageW(
+                    &mut msg,
+                    anchor,
+                    WM_LBUTTONDBLCLK,
+                    WM_LBUTTONDBLCLK,
+                    PM_REMOVE,
+                );
+            }
+        }
         (picked as usize).checked_sub(1)
     }
 }
@@ -1228,6 +1338,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn controls_keep_their_windows_when_others_change() {
+        let place = |control: &Control| (control.clone(), Rect::new(0, 0, 10, 10));
+        let switch = |id, on| Control::toggle(on, id, Cmd::Tweak(id, usize::from(!on)));
+        let mut old = Vec::new();
+        for (index, control) in [switch("a", false), switch("b", false), switch("c", true)]
+            .into_iter()
+            .enumerate()
+        {
+            old.push(Placed {
+                area: place(&control).1,
+                control,
+                hwnd: (index + 1) as HWND,
+                label: null_mut(),
+            });
+        }
+        // The clicked switch asks for the opposite next time.
+        let clicked = [switch("a", false), switch("b", true), switch("c", true)];
+        let clicked: Vec<_> = clicked.iter().map(place).collect();
+        assert_eq!(pair_up(&old, &clicked), [Some(0), Some(1), Some(2)]);
+        // A new button before them, and one switch that is gone.
+        let close = Control::button("Fechar", "", Cmd::CloseNotice);
+        let moved = [close, switch("b", true), switch("c", true)];
+        let moved: Vec<_> = moved.iter().map(place).collect();
+        assert_eq!(pair_up(&old, &moved), [None, Some(1), Some(2)]);
+        // Two buttons for the same option never share a window.
+        let twice: Vec<_> = [switch("a", false), switch("a", false)]
+            .iter()
+            .map(place)
+            .collect();
+        assert_eq!(pair_up(&old, &twice), [Some(0), None]);
     }
 
     #[test]

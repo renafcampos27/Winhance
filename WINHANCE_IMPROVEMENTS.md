@@ -334,3 +334,50 @@ Not verified: accepting the Windows permission prompt and changing any of the si
 Copies in Downloads
 - Winhance_Rust_Fase20.exe, SHA-256 374415F2B0639F6794852077D2DA57FC20EFD0A42AA0C043BA93C0B56D957D3F
 - Instalar_Winhance_Rust_Fase20.exe, SHA-256 0BAE53F09FECA145D9E22B3564EA77CD0D5CC72CDF366D59E72EFC900E6F4158
+
+### Rust stages 21 to 23 · Privacy, Customize and Apps · 23 December 2026
+
+Three pages follow the original areas and share one native window.
+- Stage 21, Privacidade: 93 options in the original, split into Windows and Inteligência artificial.
+- Stage 22, Personalizar: 127 options in the original, split into Explorador, Barra de tarefas, Menu Iniciar and Tema.
+- Stage 23, Aplicações: 56 Windows apps, 17 Windows features and 192 other apps.
+Only the options that fit the Windows version are shown, 200 of 220 on the test PC.
+
+extras/DefinitionDump writes the C# definitions as JSON. export_rust_options.py and export_rust_apps.py turn them into src/shell/tweaks.json and apps.json. Each option state becomes a list of registry steps, so the native window runs no scripts for them. src/shell/tweaks.rs reads and writes the options. src/shell/software.rs detects, installs and removes apps.
+
+Options in the user's own keys are written directly. The others start the program again with --option through the Windows permission prompt. That process accepts only options and states from the embedded list, and writes personal keys for the person who asked. Windows apps are removed for all accounts through --app. Features use DISM. Other apps use winget. Every change is read back and recorded in OptionsHistory.txt.
+
+Differences from the original
+- Explorer is not closed after each change. A button restarts it when needed.
+- Descriptions that contradicted the switch position were rewritten.
+- Visual C++ 2015-2022 is detected under its new name, v14.
+- Not included: the three layout cleaning actions, removal of Edge and App Installer, the scheduled script that removes apps again, bulk recommended settings, and the Gaming, Update, Sound and remaining Notification options.
+
+Checked: 118 Rust test runs passed (7, 31 and 80). One test wrote every state of all 220 options with the real registry code below a separate test key and read each one back. On the test PC the current state of all 200 options matched the original C# services. The off-screen test covered 15 pages and tabs: names, roles, tab stops, and stable window and GDI handles. An upgrade from 20 to 23 and an uninstall passed in an isolated folder and key. Without administrator rights the second process refused every request.
+
+Not verified: any change to real Windows options from these pages, accepting the permission prompt, restarting Explorer, and installing or removing an app or feature. See artifacts/stage23 for logs and captures.
+
+Copies in Downloads
+- Winhance_Rust_Fase23.exe, SHA-256 B7E4D1218F9ED5738A101612D55F475576C2EC4FF8567A73BA04396F491576D8
+- Instalar_Winhance_Rust_Fase23.exe, SHA-256 A66D9D166411DCBCF32E1B8DAEA7449E359A4319752E05CB4E053183435A9AA3
+
+### Rust stage 23.1 · Click and focus fixes · 23 December 2026
+
+Causes found by pressing and releasing on the off-screen window, before and after the change.
+- A message above the cards moved them by 48 units after each change, so the next click hit another option. Messages now use the space below the cards.
+- Clicking a control near the upper or lower edge scrolled the page between press and release, and the click was lost. Only the keyboard scrolls to a control now.
+- Every switch in Privacidade and Personalizar rebuilt all controls of the page and lost the focus. Each control now keeps its window.
+- A second click on a list button opened its menu again. It now closes it.
+- Unavailable controls looked available. They are now grey.
+- The search box kept its text after changing tab. An old error message made the first click on Close do nothing.
+- Focus returns to the same control after a dialog, a permission prompt or another window. Holding Enter counts as one press.
+- One click on the tray icon, or a click on its notification, opens the window. Two starts at the same moment give one window.
+- Small touchpad steps are no longer dropped, and other programs are told about a change in the background.
+
+Checked: 121 Rust test runs passed (7, 32 and 82). artifacts/stage23.1/clicks.py passed 11 of 11 checks, against 3 of 11 with the stage 23 code. The 15 pages and tabs, refusal without administrator rights, an isolated upgrade from 23 to 23.1 and an uninstall also passed.
+
+Not verified: a physical mouse, touchpad and keyboard, a real click on the tray icon, focus after a real permission prompt, and real changes from the pages of stages 21 to 23.
+
+Copies in Downloads
+- Winhance_Rust_Fase23.1.exe, SHA-256 3F5622939147F614A87407170B85A107A3120CD678BF57AD4C9212DAEE68247C
+- Instalar_Winhance_Rust_Fase23.1.exe, SHA-256 D8FAA37DF76EB3419338D9B6DAA8A28DD104D6C7E7A91C51D0A62989DFD367B6

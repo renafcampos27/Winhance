@@ -316,21 +316,11 @@ fn wait(process: HANDLE) -> Result<u32, String> {
         }
     }
 }
-/// Asks for administrator rights, changes one option and checks the result.
-pub fn change(window: HWND, id: &str, on: bool) -> Result<(), String> {
-    let now = state(id).ok_or("Opção desconhecida")?;
-    if let Some(reason) = now.blocked {
-        return Err(format!("{reason}."));
-    }
-    if now.on == on {
-        return Ok(());
-    }
+/// Starts this program once as administrator. The caller closes the handle.
+pub fn start_elevated(window: HWND, args: &str) -> Result<HANDLE, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = wide(exe.to_str().ok_or("Caminho inválido")?);
-    let args = wide(&format!(
-        "{ARGUMENT} {id} {}",
-        if on { "on" } else { "off" }
-    ));
+    let args = wide(args);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -350,14 +340,32 @@ pub fn change(window: HWND, id: &str, on: bool) -> Result<(), String> {
     if info.hProcess.is_null() {
         return Err("O Windows não confirmou a alteração. Prima F5.".into());
     }
+    Ok(info.hProcess)
+}
+/// Waits for the administrator side and returns its Windows result.
+pub fn run_elevated(window: HWND, args: &str) -> Result<u32, String> {
+    let process = start_elevated(window, args)?;
     let code = unsafe {
         EnableWindow(window, 0);
-        let code = wait(info.hProcess);
+        let code = wait(process);
         EnableWindow(window, 1);
         SetForegroundWindow(window);
-        CloseHandle(info.hProcess);
+        CloseHandle(process);
         code?
     };
+    Ok(code)
+}
+/// Asks for administrator rights, changes one option and checks the result.
+pub fn change(window: HWND, id: &str, on: bool) -> Result<(), String> {
+    let now = state(id).ok_or("Opção desconhecida")?;
+    if let Some(reason) = now.blocked {
+        return Err(format!("{reason}."));
+    }
+    if now.on == on {
+        return Ok(());
+    }
+    let word = if on { "on" } else { "off" };
+    let code = run_elevated(window, &format!("{ARGUMENT} {id} {word}"))?;
     if code != 0 {
         return Err(format!("A opção não foi alterada · Windows {code}"));
     }

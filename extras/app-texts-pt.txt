@@ -1,0 +1,253 @@
+# id | nome em português (vazio mantém o original) | descrição
+windows-app-3d-viewer|Visualizador 3D|Ver modelos 3D e animações em GLTF, FBX e OBJ
+windows-app-mixed-reality-portal|Portal de Realidade Mista|Configura óculos de realidade virtual do Windows. Descontinuado
+windows-app-bing-search|Pesquisa Bing|Resultados da Web na pesquisa do Windows e no menu Iniciar
+windows-app-microsoft-news|Notícias da Microsoft|Leitor de notícias com destaques personalizados
+windows-app-msn-weather|Meteorologia MSN|Previsão do tempo, radar e previsão a 10 dias
+windows-app-camera|Câmara|Tira fotografias e grava vídeo com a webcam
+windows-app-clipchamp||Editor de vídeo da Microsoft com modelos, efeitos e gravação do ecrã
+windows-app-alarms-clock|Relógio|Relógio, alarmes, temporizador e cronómetro
+windows-app-cortana||Assistente de voz da Microsoft. Descontinuada
+windows-app-get-help|Obter Ajuda|Ajuda e suporte da Microsoft para problemas do Windows
+windows-app-calculator|Calculadora|Calculadora normal, científica e de programador
+windows-app-dev-home|Definições Avançadas do Windows|Definições para programadores: sudo, caminhos longos, Dev Drive e Git no Explorador
+windows-app-family-safety||Segurança familiar e gestão do tempo de ecrã
+windows-app-mail-calendar|Correio e Calendário|Correio e calendário incluídos no Windows. Substituídos pelo novo Outlook
+windows-app-skype||Chamadas de vídeo e mensagens. Encerrado pela Microsoft em maio de 2025
+windows-app-teams||Conversas, reuniões e colaboração da Microsoft
+windows-app-feedback-hub|Hub de Comentários|Envia comentários à Microsoft
+windows-app-maps|Mapas|Mapas offline e direções. Removida da Store em julho de 2025
+windows-app-terminal||Terminal com separadores para PowerShell, Linha de Comandos e WSL
+windows-app-office-hub||Ponto de partida das aplicações Microsoft 365 e do Copilot
+windows-app-outlook|Outlook para Windows|Novo Outlook, que substitui o Correio e o Calendário
+windows-app-paint-3d||Cria e edita modelos 3D. Descontinuado
+windows-app-paint||Editor de imagem com pincéis, camadas e criação com IA
+windows-app-photos|Fotografias|Ver e editar fotografias
+windows-app-snipping-tool|Ferramenta de Recorte|Captura o ecrã e permite anotar
+windows-app-people|Pessoas|Contactos do Outlook e de outras contas. Já não pode ser instalada
+windows-app-power-automate||Automatiza tarefas repetitivas do computador
+windows-app-quick-assist|Assistência Rápida|Partilha o ecrã com alguém que o esteja a ajudar
+windows-app-solitaire||Jogos de cartas como Klondike, Spider e FreeCell, com anúncios
+windows-app-xbox||Biblioteca de jogos, Game Pass e loja de jogos para PC
+windows-app-xbox-identity-provider||Início de sessão no Xbox Live e noutros serviços de jogos da Microsoft
+windows-app-xbox-game-bar-plugin||Componente da Game Bar. Instalado com ela
+windows-app-xbox-live-ingame||Janelas do Xbox Live dentro dos jogos
+windows-app-xbox-game-bar||Painel sobre os jogos com captura, desempenho e amigos
+windows-app-store||Loja oficial para instalar aplicações, jogos e atualizações
+windows-app-media-player|Leitor de Multimédia|Reproduz música e vídeo guardados no computador
+windows-app-movies-tv|Filmes e TV|Reproduz vídeos locais e conteúdos comprados na Microsoft Store
+windows-app-sound-recorder|Gravador de Som|Grava voz e áudio, com corte e exportação
+windows-app-sticky-notes||Notas no ecrã sincronizadas com a conta Microsoft
+windows-app-tips|Sugestões|Tutoriais e sugestões sobre o Windows
+windows-app-todo||Listas de tarefas e lembretes sincronizados com o Outlook
+windows-app-notepad|Bloco de Notas|Editor de texto com separadores, gravação automática e IA opcional
+windows-app-phone-link|Ligação ao Telemóvel|Liga um telemóvel Android ou iOS ao Windows
+windows-app-copilot||Assistente de IA do Windows e os seus componentes
+windows-app-client-aix|Experiência de IA do Windows|Base de IA usada pelo Copilot e pelo Clicar para Fazer
+windows-app-client-copilot|Cliente Copilot do Windows|Botão e integração do Copilot no Windows
+windows-app-edge-game-assist||Guias e pesquisa sobre os jogos, no Edge
+windows-app-office-actions-server||Servidor das ações automáticas com IA do Office
+windows-app-ai-manager|Gestor de IA|Gere os pedidos de IA das aplicações do Office
+windows-app-writing-assistant|Assistente de Escrita|Ajuda de IA do Office para gramática e reescrita
+windows-app-ai-workloads|Pacotes de IA locais|IA no dispositivo para texto em imagens, pesquisa de imagens e resumos
+windows-app-copilot-plus-pc|Pacotes de IA Copilot+|Voz, escrita e ficheiros com IA em PCs Copilot+
+windows-app-edge||Navegador da Microsoft incluído no Windows
+windows-app-app-installer|Instalador de Aplicações|Instala pacotes MSIX e inclui o winget, usado por esta página
+windows-app-onedrive||Armazenamento na nuvem e sincronização de ficheiros
+windows-app-onenote||Bloco de notas para texto, desenho e recortes
+capability-internet-explorer||Navegador antigo
+capability-powershell-ise||Editor antigo de scripts do Windows PowerShell
+capability-quick-assist|Assistência Rápida (antiga)|Versão antiga, substituída pela da Microsoft Store
+capability-steps-recorder|Gravador de Passos|Captura o ecrã a cada clique para explicar um problema
+capability-windows-media-player||Leitor clássico de música, vídeo, CD e DVD
+capability-wordpad||Editor de documentos RTF e DOC. Já não vem com o Windows 11 24H2
+capability-notepad|Bloco de Notas (antigo)|Versão original, sem separadores nem IA
+capability-paint-legacy|Paint (antigo)|Versão clássica do Paint
+capability-openssh-client|Cliente OpenSSH|Ligações remotas seguras a outros computadores
+capability-openssh-server|Servidor OpenSSH|Permite ligações remotas seguras a este computador
+feature-wsl|Subsistema Windows para Linux|Executa programas de Linux no Windows
+feature-hyperv-platform|Plataforma do Hipervisor do Windows|Base de virtualização, sem as ferramentas do Hyper-V
+feature-hyperv||Executa vários sistemas operativos em máquinas virtuais
+feature-hyperv-tools|Ferramentas de Gestão do Hyper-V|Cria e gere máquinas virtuais do Hyper-V
+feature-dotnet35||Versão antiga do .NET para aplicações mais antigas
+feature-windows-sandbox||Ambiente isolado e temporário para abrir programas suspeitos
+feature-recall||Guarda capturas periódicas do ecrã para pesquisar a atividade
+external-app-edge-webview||Componente que mostra conteúdo da Web nas aplicações do Windows
+external-app-thorium||Navegador baseado no Chromium com mais privacidade
+external-app-mercury||Versão do Firefox otimizada e privada
+external-app-firefox||Navegador conhecido pela privacidade e personalização
+external-app-chrome||Navegador da Google com sincronização e extensões
+external-app-ungoogled-chromium||Chromium sem os serviços da Google
+external-app-brave||Navegador privado com bloqueio de anúncios
+external-app-opera||Navegador com VPN e bloqueio de anúncios
+external-app-opera-gx||Versão do Opera para jogadores
+external-app-arc||Navegador com separadores laterais e espaços
+external-app-tor||Navegador privado que usa a rede Tor
+external-app-vivaldi||Navegador muito personalizável
+external-app-waterfox||Navegador baseado no Firefox, focado na privacidade
+external-app-zen||Navegador baseado no Firefox com espaços e ecrã dividido
+external-app-mullvad||Navegador feito para reduzir o rastreio e a identificação
+external-app-pale-moon||Navegador de código aberto com motor Goanna
+external-app-maxthon||Navegador com bloqueio de anúncios e VPN
+external-app-floorp||Navegador privado com forte proteção contra rastreio
+external-app-duckduckgo||Navegador privado com bloqueio de rastreadores
+external-app-librewolf||Versão do Firefox focada em privacidade e segurança
+external-app-helium||Navegador de código aberto com uBlock Origin incluído
+external-app-libreoffice||Conjunto de escritório gratuito e de código aberto
+external-app-onlyoffice||Alternativa gratuita ao Microsoft Office
+external-app-pdfgear||Lê, edita, converte e assina PDF sem registo
+external-app-foxit-reader||Leitor de PDF leve com funções avançadas
+external-app-sumatra-pdf||Leitor leve de PDF, livros eletrónicos e banda desenhada
+external-app-openoffice||Conjunto de escritório com pouca atividade. O LibreOffice é a alternativa atual
+external-app-adobe-reader||Leitor de PDF gratuito da Adobe, com formulários e anotações
+external-app-evernote||Notas, recortes da Web e tarefas na nuvem
+external-app-cherrytree||Notas organizadas em árvore, com texto formatado
+external-app-okular||Leitor de PDF, livros eletrónicos e outros documentos
+external-app-pdf24-creator||Cria e converte PDF gratuitamente
+external-app-microsoft-365||Conjunto de produtividade do Microsoft Office
+external-app-telegram||Mensagens instantâneas e chamadas de voz
+external-app-whatsapp||Mensagens da Meta com encriptação ponta a ponta
+external-app-zoom||Videoconferências e mensagens
+external-app-discord||Voz, vídeo e texto para comunidades
+external-app-pidgin||Mensagens instantâneas para vários serviços
+external-app-thunderbird||Correio e calendário de código aberto da Mozilla
+external-app-emclient||Correio com calendário, tarefas e conversação
+external-app-proton-mail||Correio seguro com encriptação ponta a ponta
+external-app-trillian||Mensagens instantâneas
+external-app-element||Mensagens seguras e descentralizadas na rede Matrix
+external-app-google-drive||Armazenamento na nuvem e sincronização da Google
+external-app-dropbox||Armazenamento na nuvem e sincronização de ficheiros
+external-app-sugarsync||Acede e partilha ficheiros de qualquer pasta
+external-app-nextcloud||Nuvem própria para ficheiros, calendário e contactos
+external-app-proton-drive||Armazenamento na nuvem com encriptação ponta a ponta
+external-app-freefilesync||Compara e sincroniza pastas, de código aberto
+external-app-hekasoft-backup||Guarda e repõe favoritos e perfis dos navegadores
+external-app-vlc||Leitor multimédia de código aberto
+external-app-itunes||Música da Apple e sincronização de iPhone e iPad
+external-app-aimp||Leitor de áudio com muitos formatos
+external-app-foobar2000||Leitor de áudio avançado
+external-app-musicbee||Organiza e reproduz música
+external-app-audacity||Edita e grava áudio
+external-app-gom-player||Leitor multimédia
+external-app-spotify||Música em streaming
+external-app-mediamonkey||Organiza e reproduz multimédia
+external-app-handbrake||Converte vídeo, de código aberto
+external-app-obs-studio||Grava vídeo e transmite em direto
+external-app-streamlabs-obs||Transmissão em direto baseada no OBS, com funções extra
+external-app-mpc-be||Leitor leve de vídeo e áudio
+external-app-k-lite-codec-pack||Codecs para vídeos que o Windows não abre
+external-app-capcut||Editor de vídeo com modelos, efeitos e IA
+external-app-potplayer||Leitor multimédia completo
+external-app-kdenlive||Editor de vídeo gratuito e de código aberto
+external-app-mediainfo-gui||Mostra dados técnicos de ficheiros multimédia
+external-app-freac|fre:ac|Converte áudio e extrai música de CD
+external-app-smplayer||Leitor com codecs incluídos para quase todos os formatos
+external-app-shotcut||Editor de vídeo gratuito e de código aberto
+external-app-losslesscut||Corta vídeo e áudio depressa e sem perdas
+external-app-fxsound||Melhora a qualidade do som no Windows
+external-app-volume2||Controlo de volume avançado
+external-app-irfanview||Visualizador e conversor de imagens rápido
+external-app-krita||Pintura digital e ilustração
+external-app-blender||Modelação 3D, animação e edição de vídeo
+external-app-paint-net||Edita imagens e fotografias
+external-app-gimp||Editor de imagem com camadas, máscaras e extensões
+external-app-xnviewmp||Vê, organiza e converte imagens
+external-app-xnview-classic||Vê, organiza e converte imagens, versão clássica
+external-app-inkscape||Editor de gráficos vetoriais SVG
+external-app-greenshot||Capturas de ecrã com anotações
+external-app-sharex||Captura o ecrã e partilha ficheiros
+external-app-flameshot||Capturas de ecrã simples e completas
+external-app-faststone||Vê, converte e edita imagens
+external-app-imageglass||Visualizador de imagens leve
+external-app-nilesoft-shell||Personaliza o menu de contexto do Windows
+external-app-startallback||Personaliza o menu Iniciar e a barra do Windows 11
+external-app-startisback||Personaliza o menu Iniciar e a barra do Windows 10
+external-app-open-shell||Menu Iniciar de estilo clássico
+external-app-windhawk||Modificações para personalizar o Windows
+external-app-lively-wallpaper||Fundos animados, gratuito e de código aberto
+external-app-sucrose-wallpaper||Fundos animados, alternativa ao Wallpaper Engine
+external-app-rainmeter||Personaliza o ambiente de trabalho
+external-app-explorerpatcher||Melhora o Explorador e a barra de tarefas
+external-app-johns-background-switcher||Muda o fundo do ambiente de trabalho regularmente
+external-app-powertoys||Utilitários da Microsoft para utilizadores avançados
+external-app-nexus-dock||Barra de atalhos para o Windows
+external-app-autohotkey-v2||Cria macros e automatismos, versão 2 atual
+external-app-autohotkey-v1||Versão 1.1, para scripts antigos
+external-app-steam||Loja e biblioteca de jogos da Valve
+external-app-epic-games||Loja de jogos da Epic, com jogos grátis semanais
+external-app-good-old-games||Loja e biblioteca de jogos sem DRM
+external-app-battle-net||Jogos da Blizzard, como Warcraft, Diablo e Overwatch
+external-app-ea-app||Loja e jogos da Electronic Arts
+external-app-rockstar-games-launcher||Loja e jogos da Rockstar, como Grand Theft Auto
+external-app-ubisoft-connect||Loja e jogos da Ubisoft
+external-app-playnite||Junta jogos de várias lojas numa biblioteca
+external-app-7zip||Compacta ficheiros com alta compressão, de código aberto
+external-app-winrar||Compacta ficheiros com alta compressão
+external-app-peazip||Abre e extrai RAR, TAR, ZIP e outros
+external-app-nanazip||Versão do 7-Zip para o Windows moderno
+external-app-windirstat||Mostra e limpa a ocupação do disco
+external-app-wiztree||Analisa o espaço em disco muito depressa
+external-app-treesize-free||Mostra que pastas ocupam mais espaço
+external-app-everything||Encontra ficheiros e pastas pelo nome, de imediato
+external-app-teracopy||Copia ficheiros com mais rapidez e segurança
+external-app-file-converter||Converte vários ficheiros de uma vez
+external-app-crystal-disk-info||Verifica a saúde dos discos
+external-app-bulk-rename-utility||Muda o nome de muitos ficheiros de uma vez
+external-app-iobit-unlocker||Liberta ficheiros usados por outros processos
+external-app-sandisk-dashboard||Gere SSD e pens SanDisk
+external-app-rufus||Cria pens USB de arranque
+external-app-advanced-renamer||Muda nomes de ficheiros com opções avançadas
+external-app-ventoy||Cria uma pen USB que arranca ficheiros ISO
+external-app-rustdesk||Acesso remoto de código aberto
+external-app-anydesk||Acesso e suporte remotos
+external-app-teamviewer||Controlo remoto, reuniões e transferência de ficheiros
+external-app-ultraviewer||Suporte remoto a clientes ou familiares
+external-app-vnc-server||Permite o acesso remoto a este computador por VNC
+external-app-vnc-viewer||Liga a outros computadores por VNC
+external-app-chrome-remote-desktop||Acesso remoto através do Chrome
+external-app-parsec||Acesso remoto com pouca latência para jogos e criação
+external-app-parsec-display||Ecrã virtual do Parsec
+external-app-parsec-usb||USB virtual do Parsec
+external-app-input-leap||Partilha o rato e o teclado entre computadores
+external-app-deskflow||Um teclado e um rato para vários computadores
+external-app-imgburn||Grava CD, DVD e Blu-ray
+external-app-anyburn||Gravador leve de CD, DVD e Blu-ray
+external-app-cdburnerxp||Gravador gratuito de CD, DVD e Blu-ray
+external-app-makemkv||Converte DVD e Blu-ray em MKV
+external-app-ccleaner||Limpa e otimiza o sistema
+external-app-snappy-driver-installer||Instala e atualiza controladores, também sem Internet
+external-app-wise-disk-cleaner||Limpa e desfragmenta o disco
+external-app-wise-registry-cleaner||Limpa o registo do Windows
+external-app-unigetui||Interface para o WinGet, o Chocolatey e outros
+external-app-openrgb||Controla luzes RGB, de código aberto
+external-app-openaudible||Gere e converte audiolivros do Audible
+external-app-naps2||Digitaliza documentos com reconhecimento de texto
+external-app-iobit-uninstaller||Remove aplicações, restos e extensões
+external-app-revo-uninstaller||Desinstala e procura restos de ficheiros e registo
+external-app-virtualbox||Máquinas virtuais, gratuito e de código aberto
+external-app-malwarebytes||Proteção contra software malicioso
+external-app-malwarebytes-adwcleaner||Remove software publicitário
+external-app-malwarebytes-firewall-control||Interface simples para a Firewall do Windows
+external-app-onionshare||Partilha ficheiros de forma anónima pela rede Tor
+external-app-sniffnet||Monitoriza o tráfego da rede
+external-app-teleguard||Mensagens seguras com encriptação ponta a ponta
+external-app-shutup10||Desativa a recolha de dados no Windows 10 e 11
+external-app-python313||Linguagem de programação Python
+external-app-powershell||Consola e linguagem de automatização multiplataforma
+external-app-notepadplusplus||Editor de código que substitui o Bloco de Notas
+external-app-winscp||Cliente SFTP, SCP, S3, WebDAV e FTP
+external-app-putty||Cliente SSH e Telnet
+external-app-winmerge||Compara e junta ficheiros e pastas
+external-app-eclipse||Ambiente de desenvolvimento para Java
+external-app-vscode||Editor de código da Microsoft com extensões e Git
+external-app-git||Controlo de versões distribuído
+external-app-github-desktop||Git e GitHub sem linha de comandos
+external-app-meld||Compara e junta ficheiros visualmente
+external-app-dotnet-runtime-3-1||Necessário para aplicações feitas em .NET 3.1
+external-app-dotnet-runtime-5||Necessário para aplicações feitas em .NET 5
+external-app-dotnet-runtime-6||Necessário para aplicações feitas em .NET 6
+external-app-dotnet-runtime-7||Necessário para aplicações feitas em .NET 7
+external-app-dotnet-runtime-8||Necessário para aplicações feitas em .NET 8
+external-app-dotnet-framework||Pacote para programadores do .NET Framework
+external-app-directx||Componentes DirectX para jogos e multimédia
+external-app-java-jre||Necessário para executar aplicações Java

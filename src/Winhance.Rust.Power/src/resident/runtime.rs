@@ -5,7 +5,7 @@ use crate::{display, history, power, preferences, watch::Watch};
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 fn notify_editor(message: u32) {
     unsafe {
-        let h = FindWindowW(w!("WinhanceStage20Shell"), std::ptr::null());
+        let h = FindWindowW(w!("WinhanceStage23Shell"), std::ptr::null());
         if !h.is_null() {
             PostMessageW(h, message, 0, 0);
         }

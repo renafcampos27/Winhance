@@ -31,8 +31,10 @@ mod pages;
 mod plans;
 mod review;
 mod rules;
+mod software;
 mod system;
 mod theme;
+mod tweaks;
 mod ui;
 use actions::Cmd;
 use model::Snapshot;
@@ -45,14 +47,14 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
             Controls::DRAWITEMSTRUCT, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*,
         },
     },
     core::w,
 };
-const CLASS: *const u16 = w!("WinhanceStage20Shell");
+const CLASS: *const u16 = w!("WinhanceStage23Shell");
 /// Same narrow navigation column as the original window.
 const SIDE: i32 = 92;
 fn wide(text: &str) -> Vec<u16> {
@@ -71,10 +73,26 @@ struct App {
     search: String,
     data: Snapshot,
     notice: Option<(Tone, String)>,
+    /// Chosen part of the Privacy, Customize and Apps pages.
+    tab: usize,
+    filter: pages::Filter,
+    apps: Apps,
+    /// A change is waiting for the desktop shell to start again.
+    explorer: bool,
+}
+#[derive(Default)]
+struct Apps {
+    found: Option<software::Found>,
+    /// The app that is being installed or removed.
+    work: Option<&'static str>,
 }
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static MAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The control in use when another window came to the front.
+    static FOCUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Part of a wheel step that did not fill one unit yet.
+    static WHEEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 fn with<T>(run: impl FnOnce(&mut App) -> T) -> T {
     APP.with_borrow_mut(|app| run(app.as_mut().expect("window state")))
@@ -104,7 +122,8 @@ fn client(h: HWND) -> (i32, i32) {
         (unscale(r.right, dpi), unscale(r.bottom, dpi))
     }
 }
-fn notice_top() -> i32 {
+/// Where the cards start.
+fn surface_top() -> i32 {
     if with(|app| app.page.has_commands()) {
         122
     } else {
@@ -114,18 +133,18 @@ fn notice_top() -> i32 {
 /// The rounded surface that holds the cards.
 fn panel(h: HWND) -> Rect {
     let (width, height) = client(h);
-    let top = notice_top()
-        + if with(|app| app.notice.is_some()) {
-            48
-        } else {
-            0
-        };
-    Rect::new(SIDE, top, width - SIDE - 12, height - top - 12)
+    let top = surface_top();
+    // The message goes below the cards, so nothing moves under the pointer.
+    let notice = if with(|app| app.notice.is_some()) {
+        ui::NOTICE
+    } else {
+        0
+    };
+    Rect::new(SIDE, top, width - SIDE - 12, height - top - 12 - notice)
 }
 
 fn tools(h: HWND) -> Vec<(Control, Rect)> {
     let (width, height) = client(h);
-    let top = notice_top();
     let mut list = Vec::new();
     with(|app| {
         for page in PAGES {
@@ -142,18 +161,19 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
             let y = if page == Page::Settings {
                 height - 130
             } else {
-                12 + page.index() as i32 * 62
+                // Short windows bring the entries closer together.
+                12 + page.index() as i32 * ((height - 146) / 8).clamp(54, 62)
             };
-            list.push((control, Rect::new(8, y, 76, 58)));
+            list.push((control, Rect::new(8, y, 76, 54)));
         }
         let more = Kind::Nav {
             glyph: "\u{E712}",
-            section: 5,
+            section: Page::Settings.index(),
             on: false,
         };
         list.push((
             Control::new(more, "Mais", 76, Cmd::More),
-            Rect::new(8, height - 68, 76, 58),
+            Rect::new(8, height - 68, 76, 54),
         ));
         let mut x = SIDE;
         if app.page.per_plan() {
@@ -177,8 +197,41 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
                 let area = Rect::new(x, 80, button.width, 32);
                 list.push((button, area));
             }
-            let find = Control::new(Kind::Search, "Pesquisar definições", 240, Cmd::Search);
+        }
+        for (index, name) in app.page.tabs().iter().enumerate() {
+            let mut tab = Control::button(name, "", Cmd::Tab(index));
+            if index == app.tab && app.search.is_empty() {
+                tab = tab.primary().named(format!("{name}, secção aberta"));
+            }
+            let area = Rect::new(x, 80, tab.width, 32);
+            x += tab.width + 6;
+            list.push((tab, area));
+        }
+        if app.page.searchable() {
+            let text = if app.page == Page::Apps {
+                "Pesquisar aplicações"
+            } else {
+                "Pesquisar definições"
+            };
+            let find = Control::new(Kind::Search, text, 240, Cmd::Search);
             list.push((find, Rect::new(width - 252, 24, 240, 32)));
+        }
+        if app.page == Page::Apps {
+            let text = app.filter.name();
+            let show = Control::combo(text, 146, Cmd::PickFilter)
+                .named(format!("Mostrar aplicações: {text}"));
+            list.push((show, Rect::new(width - 158, 80, 146, 32)));
+        }
+        if app.page.option_page() && app.explorer {
+            let text = "Reiniciar o Explorador";
+            let button = Control::button(text, "\u{E72C}", Cmd::RestartExplorer).primary();
+            let button = if x + button.width > width - 12 {
+                Control::icon("\u{E72C}", Tone::Accent, text, Cmd::RestartExplorer)
+            } else {
+                button
+            };
+            let area = Rect::new(width - 12 - button.width, 80, button.width, 32);
+            list.push((button, area));
         }
         if app.page == Page::Plans {
             let button = Control::button("Criar plano", "\u{E710}", Cmd::New)
@@ -186,7 +239,9 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
             let area = Rect::new(x, 80, button.width, 32);
             list.push((button, area));
         }
-        if app.page.has_commands() {
+        if app.page.option_page() || app.page == Page::Apps {
+            // These pages have their own controls on the right.
+        } else if app.page.has_commands() {
             let quick = Control::combo("Ações rápidas", 146, Cmd::Quick);
             list.push((quick, Rect::new(width - 158, 80, 146, 32)));
         } else {
@@ -196,20 +251,34 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
         }
         if app.notice.is_some() {
             let close = Control::icon("\u{E711}", Tone::Plain, "Fechar aviso", Cmd::CloseNotice);
-            list.push((close, Rect::new(width - 50, top + 5, 32, 32)));
+            list.push((close, Rect::new(width - 50, height - 49, 32, 32)));
         }
     });
     for (control, _) in &mut list {
-        control.back = ui::Back::Window;
+        control.back = match with(|app| app.notice.as_ref().map(|n| n.0)) {
+            Some(tone) if control.cmd == Cmd::CloseNotice => ui::Back::Notice(tone),
+            _ => ui::Back::Window,
+        };
     }
     list
 }
 
 /// Places everything again after a change of page, size or data.
 fn refresh_window(h: HWND, keep_scroll: bool) {
+    // The app lists are only read for the page that shows them.
+    let first = with(|app| {
+        let first = app.page == Page::Apps && app.apps.found.is_none();
+        if first {
+            app.apps.found = Some(software::Found::default());
+        }
+        first
+    });
+    if first {
+        software::scan(h, true);
+    }
     let (items, title) = with(|app| {
         (
-            pages::build(app.page, &app.data, &app.search, app.light),
+            pages::build(app),
             format!("Winhance · {}", app.page.title()),
         )
     });
@@ -255,9 +324,9 @@ fn paint(h: HWND) {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(h, &mut ps);
         let dpi = GetDpiForWindow(h) as i32;
-        let (width, _) = client(h);
+        let (width, height) = client(h);
         let surface = panel(h);
-        let top = notice_top();
+        let top = height - 54;
         let p = theme::palette();
         with(|app| {
             theme::buffered(dc, ps.rcPaint, dpi, |c| {
@@ -270,7 +339,7 @@ fn paint(h: HWND) {
                     40,
                     p.sections[index],
                 );
-                let room = if app.page.per_plan() { 270 } else { 150 };
+                let room = if app.page.searchable() { 270 } else { 150 };
                 let text = Rect::new(SIDE + 66, 10, width - SIDE - 66 - room, 38);
                 c.text(app.page.title(), text, 28, p.ink, true, line);
                 let mut note = app.page.subtitle().to_owned();
@@ -300,10 +369,10 @@ fn paint(h: HWND) {
                         back,
                         Some(p.card_line),
                     );
-                    let glyph = if *tone == Tone::Good {
-                        "\u{E73E}"
-                    } else {
-                        "\u{E783}"
+                    let glyph = match tone {
+                        Tone::Good => "\u{E73E}",
+                        Tone::Accent => "\u{E895}",
+                        _ => "\u{E783}",
                     };
                     c.icon(glyph, Rect::new(surface.x + 12, top, 24, 42), 16, ink);
                     c.text(
@@ -342,6 +411,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     search: String::new(),
                     data,
                     notice: None,
+                    tab: test_option("--tab").unwrap_or(0) as usize,
+                    filter: pages::Filter::All,
+                    apps: Apps::default(),
+                    explorer: false,
                 }));
                 theme::apply(h, light);
                 if !ui::create_page(h) {
@@ -363,7 +436,30 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 actions::post(Cmd::Sync(false), null_mut());
                 0
             }
-            WM_ACTIVATE if wp & 0xffff != 0 && ready() => {
+            software::MESSAGE => {
+                actions::post(Cmd::AppNews, null_mut());
+                0
+            }
+            WM_ACTIVATE if wp & 0xffff == 0 => {
+                let focus = GetFocus();
+                if IsChild(h, focus) != 0 {
+                    FOCUS.set(focus as usize);
+                }
+                DefWindowProcW(h, msg, wp, lp)
+            }
+            WM_SETFOCUS => {
+                // Coming back from another window continues in the same control.
+                let last = FOCUS.replace(0) as HWND;
+                if !last.is_null() && IsChild(h, last) != 0 {
+                    ui::focus_still(last);
+                }
+                0
+            }
+            WM_LBUTTONDOWN => {
+                SetFocus(h);
+                0
+            }
+            WM_ACTIVATE if ready() => {
                 let current = winhance_power::active_scheme().ok();
                 if with(|app| app.data.active) != current {
                     actions::post(Cmd::Sync(true), null_mut());
@@ -375,11 +471,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 0
             }
             WM_CLOSE => {
-                // Leaving a field saves it. Stay open if that fails.
+                // Leaving a field saves it. Stay open if that fails, but not
+                // because of a message that was already there.
+                let before = actions::failures();
                 SetFocus(h);
                 actions::drain(h);
-                if with(|app| matches!(app.notice, Some((Tone::Bad, _)))) && !offscreen() {
-                    with(|app| app.notice.as_mut().map(|n| n.0 = Tone::Warn));
+                if actions::failures() != before {
                     return 0;
                 }
                 DefWindowProcW(h, msg, wp, lp)
@@ -406,7 +503,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 let dpi = GetDpiForWindow(h) as i32;
                 (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT {
                     x: scale(760, dpi),
-                    y: scale(560, dpi),
+                    y: scale(640, dpi),
                 };
                 0
             }
@@ -442,8 +539,10 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
     unsafe {
         if msg.message == WM_MOUSEWHEEL {
             // The wheel always scrolls the page, whatever has the focus.
-            let steps = (msg.wParam >> 16) as i16 as i32;
-            ui::scroll_by(-steps * 96 / 120);
+            // Touchpads send many small steps, so the rest is kept.
+            let steps = WHEEL.get() + (msg.wParam >> 16) as i16 as i32 * 96;
+            WHEEL.set(steps % 120);
+            ui::scroll_by(-steps / 120);
             return true;
         }
         if msg.message != WM_KEYDOWN {
@@ -462,13 +561,16 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
             }
             VK_NEXT => ui::scroll_by(ui::page_height() - 48),
             VK_PRIOR => ui::scroll_by(48 - ui::page_height()),
-            49..=54 if control => {
+            49..=57 if control => {
                 let page = key as usize - 49;
                 ui::focus_nav(page);
                 actions::post(Cmd::Go(PAGES[page]), null_mut());
             }
             VK_RETURN if IsChild(h, focus) != 0 => {
-                SendMessageW(focus, BM_CLICK, 0, 0);
+                // Holding the key down is still one press.
+                if msg.lParam & (1 << 30) == 0 {
+                    SendMessageW(focus, BM_CLICK, 0, 0);
+                }
             }
             _ => return false,
         }
@@ -483,6 +585,20 @@ fn main() {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         std::process::exit(system::elevated(&args));
+    }
+    if arg == tweaks::ARGUMENT {
+        let args: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(tweaks::elevated(&args));
+    }
+    if arg == software::ARGUMENT {
+        let args: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(software::elevated(&args));
     }
     if arg == "--native-tray" || arg == "--native-logon" {
         if let Err(e) = runtime::run(true)
@@ -515,7 +631,19 @@ fn main() {
     }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let existing = FindWindowW(CLASS, null());
+        // Two quick clicks on the icon must not open two windows.
+        let mut existing = null_mut();
+        if !offscreen() {
+            existing = FindWindowW(CLASS, null());
+            CreateMutexW(null(), 0, w!("Local\\WinhanceShellWindow"));
+            let mut tries = 0;
+            let second = GetLastError() == ERROR_ALREADY_EXISTS;
+            while second && existing.is_null() && tries < 50 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                existing = FindWindowW(CLASS, null());
+                tries += 1;
+            }
+        }
         if !existing.is_null() {
             if IsIconic(existing) != 0 {
                 ShowWindow(existing, SW_RESTORE);

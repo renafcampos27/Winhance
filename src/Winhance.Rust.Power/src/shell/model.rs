@@ -1,7 +1,7 @@
 //! What Windows and the saved preferences say right now.
 use crate::automation::Config;
 use crate::editor::Setting;
-use crate::{catalog, options, power, preferences::Preferences, system};
+use crate::{catalog, options, power, preferences::Preferences, system, tweaks};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use winhance_power::{Guid, active_scheme, display, visit_plans};
@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub settings: Vec<Setting>,
     pub saved: Saved,
     pub system: Vec<system::State>,
+    /// Privacy and Customize options.
+    pub tweaks: tweaks::States,
     pub screens: Vec<Screen>,
     pub battery: bool,
     pub source: String,
@@ -151,6 +153,7 @@ impl Snapshot {
             battery,
             source: power_source(),
             system: system::read(),
+            tweaks: tweaks::States::read(),
             rules: Config::read(&prefs.data),
             prefs,
         }
