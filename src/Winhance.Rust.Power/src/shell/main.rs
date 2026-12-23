@@ -31,6 +31,7 @@ mod pages;
 mod plans;
 mod review;
 mod rules;
+mod system;
 mod theme;
 mod ui;
 use actions::Cmd;
@@ -51,7 +52,7 @@ use windows_sys::{
     },
     core::w,
 };
-const CLASS: *const u16 = w!("WinhanceStage19Shell");
+const CLASS: *const u16 = w!("WinhanceStage20Shell");
 /// Same narrow navigation column as the original window.
 const SIDE: i32 = 92;
 fn wide(text: &str) -> Vec<u16> {
@@ -476,6 +477,13 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
 }
 fn main() {
     let arg = std::env::args_os().nth(1).unwrap_or_default();
+    if arg == system::ARGUMENT {
+        let args: Vec<_> = std::env::args_os()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(system::elevated(&args));
+    }
     if arg == "--native-tray" || arg == "--native-logon" {
         if let Err(e) = runtime::run(true)
             && e.kind() != std::io::ErrorKind::AlreadyExists

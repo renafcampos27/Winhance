@@ -120,8 +120,7 @@ pub fn read_setting(
 }
 pub fn fields(plan: Guid) -> Vec<Setting> {
     let battery = has_battery();
-    crate::catalog::all()
-        .iter()
+    crate::catalog::per_plan()
         .filter_map(|entry| read_setting(plan, entry, battery))
         .collect()
 }
@@ -405,14 +404,14 @@ pub fn validate_import(plan: Guid, data: &serde_json::Value) -> Result<(), Strin
 
 #[test]
 fn every_catalog_entry_has_a_matching_rule() {
-    for entry in crate::catalog::all() {
+    for entry in crate::catalog::per_plan() {
         let rule = field(&entry.id).unwrap();
         let values = entry.recommended.iter().chain(&entry.default).flatten();
         for value in values.chain(entry.options.iter().map(|option| &option.0)) {
             assert!((rule.min..=rule.max).contains(&u64::from(*value)), "{}", entry.id);
         }
     }
-    assert_eq!(crate::catalog::all().len(), rules().unwrap().len());
+    assert_eq!(crate::catalog::per_plan().count(), rules().unwrap().len());
 }
 #[test]
 fn an_unknown_current_value_stays_selectable() {

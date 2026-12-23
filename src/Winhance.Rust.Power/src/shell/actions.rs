@@ -29,6 +29,8 @@ pub enum Cmd {
     Repair(Guid),
     New,
     Preference(&'static str),
+    /// An option of the whole PC. Windows asks for administrator rights.
+    System(&'static str, bool),
     Value(Guid, &'static str, bool),
     Set(Guid, &'static str, bool, u32),
     Choose(Guid, &'static str, bool),
@@ -354,6 +356,11 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             } else {
                 "Opção desligada."
             });
+        }
+        Cmd::System(id, on) => {
+            system::change(main, id, on)?;
+            let title = catalog::find(id).map_or("", |entry| &entry.title);
+            return done(&system::done_text(id, title, on));
         }
         Cmd::Value(..) => {}
         Cmd::Set(plan, id, ac, value) => {

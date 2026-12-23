@@ -35,6 +35,13 @@ def number(block, name):
     return int(match.group(1)) if match else None
 
 
+def switch(block, name):
+    """1 when the original value of a registry option means on, for the whole PC."""
+    value = re.search(rf"\b{name} = (\w+)", block).group(1)
+    enabled = re.search(r"EnabledValue = \[([^\]]+)\]", block).group(1)
+    return [int(value in [part.strip() for part in enabled.split(",")]), None]
+
+
 def group_name(name):
     plain = re.sub(r"[^A-Za-z0-9]", "", name)
     for key in (name.replace(" ", "_"), plain, name.replace(" ", "")):
@@ -48,7 +55,8 @@ def main():
     source = (MODELS / "PowerOptimizations.cs").read_text("utf-8-sig")
     result = []
     for block in re.split(r"\n {16}new SettingDefinition\n", source)[1:]:
-        if "PowerCfgSettings" not in block:
+        toggle = "PowerCfgSettings" not in block
+        if toggle and "RegistrySettings" not in block:
             continue
         identity = re.search(r'\bId = "([^"]+)"', block).group(1)
         combo = re.search(r"ComboBox = PowerTemplates\.(\w+)", block)
@@ -61,11 +69,16 @@ def main():
                 "detail": TEXT[f"Setting_{identity}_Description"],
                 "unit": unit.group(1) if unit else "",
                 "options": options[combo.group(1)] if combo else [],
-                "recommended": [
+                "recommended": switch(block, "RecommendedValue")
+                if toggle
+                else [
                     number(block, "RecommendedValueAC"),
                     number(block, "RecommendedValueDC"),
                 ],
-                "default": [number(block, "DefaultValueAC"), number(block, "DefaultValueDC")],
+                "default": switch(block, "DefaultValue")
+                if toggle
+                else [number(block, "DefaultValueAC"), number(block, "DefaultValueDC")],
+                "toggle": toggle,
                 "choice": "IsSubjectivePreference = true" in block,
                 "battery": "RequiresBattery = true" in block,
             }

@@ -1,7 +1,7 @@
 //! What Windows and the saved preferences say right now.
 use crate::automation::Config;
 use crate::editor::Setting;
-use crate::{catalog, options, power, preferences::Preferences};
+use crate::{catalog, options, power, preferences::Preferences, system};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use winhance_power::{Guid, active_scheme, display, visit_plans};
@@ -34,6 +34,7 @@ pub struct Snapshot {
     pub editing: Option<Guid>,
     pub settings: Vec<Setting>,
     pub saved: Saved,
+    pub system: Vec<system::State>,
     pub screens: Vec<Screen>,
     pub battery: bool,
     pub source: String,
@@ -66,7 +67,7 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
         has_profile: !saved.is_empty(),
         rates: options::saved_rates(prefs, id),
     };
-    for entry in catalog::all().iter().filter(|entry| entry.processor()) {
+    for entry in catalog::per_plan().filter(|entry| entry.processor()) {
         let Some(setting) = power::read_setting(id, entry, battery) else {
             continue;
         };
@@ -149,6 +150,7 @@ impl Snapshot {
             screens: screens.unwrap_or_else(read_screens),
             battery,
             source: power_source(),
+            system: system::read(),
             rules: Config::read(&prefs.data),
             prefs,
         }

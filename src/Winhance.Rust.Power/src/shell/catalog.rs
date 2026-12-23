@@ -16,6 +16,8 @@ pub struct Entry {
     pub default: [Option<u32>; 2],
     pub choice: bool,
     pub battery: bool,
+    /// An on or off option of the whole PC, see system.rs.
+    pub toggle: bool,
 }
 
 pub fn all() -> &'static [Entry] {
@@ -24,13 +26,21 @@ pub fn all() -> &'static [Entry] {
         serde_json::from_str(include_str!("catalog.json")).expect("embedded catalog")
     })
 }
+/// The settings that each plan keeps on its own.
+pub fn per_plan() -> impl Iterator<Item = &'static Entry> {
+    all().iter().filter(|entry| !entry.toggle)
+}
 pub fn find(id: &str) -> Option<&'static Entry> {
     all().iter().find(|entry| entry.id == id)
 }
 
 impl Entry {
     pub fn processor(&self) -> bool {
-        self.id.starts_with("processor-") || self.id == "system-cooling-policy"
+        self.id.starts_with("processor-")
+            || matches!(
+                self.id.as_str(),
+                "system-cooling-policy" | "power-throttling"
+            )
     }
     /// The processor page splits the original group into four readable parts.
     pub fn section(&self) -> &str {
@@ -41,9 +51,9 @@ impl Entry {
             "processor-min-state" | "processor-max-state" | "system-cooling-policy" => {
                 "Velocidade e arrefecimento"
             }
-            "processor-performance-boost-mode" | "processor-energy-performance-preference" => {
-                "Boost e eficiência"
-            }
+            "processor-performance-boost-mode"
+            | "processor-energy-performance-preference"
+            | "power-throttling" => "Boost e eficiência",
             id if id.contains("core-parking") => "Estacionamento de núcleos",
             _ => "Reação à carga (processadores sem HWP)",
         }
@@ -57,6 +67,11 @@ impl Entry {
             "wireless-power-mode" => "\u{E701}",
             "power-sleep-timeout" | "sleep-button-action" => "\u{E708}",
             "power-wake-timers" => "\u{E823}",
+            "power-hibernation-enable" => "\u{E74E}",
+            "power-fast-startup" => "\u{E7E8}",
+            "power-throttling" => "\u{E9F3}",
+            "start-power-lock-option" => "\u{E72E}",
+            id if id.starts_with("start-power") => "\u{E708}",
             "power-hibernate-timeout" => "\u{E81C}",
             "power-hybrid-sleep" => "\u{E945}",
             "power-button-action" => "\u{E7E8}",
@@ -81,9 +96,13 @@ impl Entry {
 #[test]
 fn catalog_is_complete_and_has_no_repeated_entry() {
     let ids: std::collections::HashSet<_> = all().iter().map(|e| &e.id).collect();
-    assert_eq!(ids.len(), 41);
+    assert_eq!((ids.len(), per_plan().count()), (47, 41));
     for entry in all() {
         assert!(!entry.title.is_empty() && !entry.detail.is_empty());
+        if entry.toggle {
+            assert!(entry.options.is_empty() && entry.recommended[0] < Some(2));
+            continue;
+        }
         assert!(
             entry.options.is_empty() != entry.unit.is_empty(),
             "{}",

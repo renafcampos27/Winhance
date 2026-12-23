@@ -320,3 +320,17 @@ Not verified: editing a value through the new controls on real hardware, a physi
 Copies in Downloads
 - Winhance_Rust_Fase19.exe, SHA-256 2B699DFD9DCAE1B85954EDACB1B747561F1CAA253ED1DF8A29965AFDAC9E3A7E
 - Instalar_Winhance_Rust_Fase19.exe, SHA-256 6950888A0D84C1F0F43DA45C9F6DF740A86FD1779791301EB984E8F34EE7BE04
+
+### Rust stage 20 · Energy page completed · 23 December 2026
+
+The six registry-based options of the original Power page are now in the native window: hibernation, fast startup, power throttling and the Hibernate, Lock and Sleep entries of the Start menu. They apply to the whole PC, so their cards say Todos os planos. src/shell/system.rs reads them without rights. A change starts the same program with --system-option through the Windows permission prompt. That process accepts only the six known names with on or off, writes one option, reads it back and exits. The window then reads the value again.
+
+Fast startup differs from the original on purpose. The original shows a missing HiberbootEnabled value as on. On the test PC the value is missing, powercfg reports fast startup as disabled and Kernel-Boot event 27 shows full boots. The native window therefore shows it as off and writes 1 to turn it on. Hibernation follows the real hibernation file. Fast startup and the Hibernate entry are blocked while hibernation is off.
+
+Checked: 104 Rust test runs passed (7, 31 and 66). The off-screen interaction test passed on every page. An upgrade from 19 to 20 and an uninstall passed in an isolated folder and key. Without administrator rights every write was refused. One real value was edited through the window: battery reserve level in the inactive plan Elevado desempenho went from 7 to 8 and back to 7. The full powercfg dump of all plans was identical afterwards, and only the profile save date changed in the preferences.
+
+Not verified: accepting the Windows permission prompt and changing any of the six options for real, a physical keyboard pass and Narrator speech. See artifacts/stage20 for logs, real.py, upgrade.py and captures.
+
+Copies in Downloads
+- Winhance_Rust_Fase20.exe, SHA-256 374415F2B0639F6794852077D2DA57FC20EFD0A42AA0C043BA93C0B56D957D3F
+- Instalar_Winhance_Rust_Fase20.exe, SHA-256 0BAE53F09FECA145D9E22B3564EA77CD0D5CC72CDF366D59E72EFC900E6F4158

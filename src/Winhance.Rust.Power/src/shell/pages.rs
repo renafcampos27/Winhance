@@ -7,7 +7,7 @@ use crate::model::{Plan, Snapshot, difference};
 use crate::rules::Change;
 use crate::theme::Tone;
 use crate::ui::{Card, Control, Item, Kind};
-use crate::{options, power};
+use crate::{options, power, system};
 use winhance_power::Guid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -209,11 +209,17 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
     };
     // Groups keep the position of their first setting.
     let mut groups: Vec<(&str, Vec<Item>)> = Vec::new();
-    for setting in &data.settings {
-        let Some(entry) = catalog::find(setting.id).filter(|entry| keep(entry)) else {
+    for entry in catalog::all().iter().filter(|entry| keep(entry)) {
+        let card = if entry.toggle {
+            let state = data.system.iter().find(|state| state.id == entry.id);
+            state.map(|state| system_card(state, entry))
+        } else {
+            let setting = data.settings.iter().find(|s| s.id == entry.id);
+            setting.map(|setting| setting_card(plan, setting, entry, data))
+        };
+        let Some(card) = card.map(Item::Card) else {
             continue;
         };
-        let card = Item::Card(setting_card(plan, setting, entry, data));
         match groups.iter_mut().find(|(name, _)| *name == entry.section()) {
             Some((_, cards)) => cards.push(card),
             None => groups.push((entry.section(), vec![card])),
@@ -228,6 +234,35 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
         .into_iter()
         .flat_map(|(name, cards)| std::iter::once(Item::Group(name.into())).chain(cards))
         .collect()
+}
+
+/// These options do not belong to a plan, so the card says so.
+fn system_card(state: &system::State, entry: &'static Entry) -> Card {
+    let now = Some(u32::from(state.on));
+    let mut pills = vec![(Tone::Warn, "Todos os planos")];
+    if state.blocked.is_none() {
+        if entry.choice {
+            pills.push((Tone::Accent, "Preferência"));
+        } else if now == entry.recommended[0] {
+            pills.push((Tone::Good, "Recomendado"));
+        }
+        if now == entry.default[0] {
+            pills.push((Tone::Plain, "Predefinição"));
+        }
+    }
+    let toggle = Control::toggle(state.on, &entry.title, Cmd::System(state.id, !state.on));
+    let name = match state.blocked {
+        Some(reason) => format!("{}. {reason}", toggle.name),
+        None => format!("{}. Pede autorização de administrador", toggle.name),
+    };
+    Card {
+        icon: entry.icon(),
+        title: entry.title.clone(),
+        detail: entry.detail.clone(),
+        pills,
+        warning: state.blocked.unwrap_or_default().into(),
+        controls: vec![toggle.named(name).enabled(state.blocked.is_none())],
+    }
 }
 
 fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Snapshot) -> Card {
@@ -605,7 +640,7 @@ mod tests {
         let energy = build(Page::Energy, &data, "", false);
         let cpu = build(Page::Processor, &data, "", false);
         let shown = cards(&energy).len() + cards(&cpu).len();
-        assert_eq!(shown, data.settings.len());
+        assert_eq!(shown, data.settings.len() + data.system.len());
         assert!(shown > 20, "{shown}");
         for card in cards(&energy).into_iter().chain(cards(&cpu)) {
             assert!(!card.controls.is_empty() && !card.detail.is_empty());
