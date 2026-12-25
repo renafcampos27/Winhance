@@ -1,8 +1,8 @@
-﻿#define AppExe "Winhance_Rust_Fase23.1.exe"
+﻿#define AppExe "Winhance_Rust_Fase23.2.exe"
 [Setup]
 AppId=renafcampos27.WinhanceEnergy
 AppName=Winhance Energia (renafcampos27)
-AppVersion=26.06.12.23.1
+AppVersion=26.06.12.23.2
 AppPublisher=renafcampos27
 AppPublisherURL=https://github.com/renafcampos27/Winhance
 AppUpdatesURL=https://github.com/renafcampos27/Winhance/releases
@@ -10,8 +10,8 @@ DefaultDirName={localappdata}\Programs\Winhance-Energy
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\artifacts\stage23.1
-OutputBaseFilename=Instalar_Winhance_Rust_Fase23.1
+OutputDir=..\artifacts\stage23.2
+OutputBaseFilename=Instalar_Winhance_Rust_Fase23.2
 SetupIconFile=..\src\Winhance.UI\Assets\AppIcons\winhance-rocket.ico
 UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
@@ -23,7 +23,7 @@ Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 [Tasks]
 Name: "startup"; Description: "Iniciar na área de notificação ao entrar no Windows e migrar o atalho anterior do Winhance"
 [Files]
-Source: "..\artifacts\stage23.1\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\artifacts\stage23.2\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\Winhance Energia"; Filename: "{app}\{#AppExe}"
 [Run]
@@ -81,6 +81,7 @@ begin
     else if FileExists(LinkPath) and (FileExists(SavedLink) or not LegacyLink) then
       Result := 'O atalho de arranque não foi reconhecido ou já existe uma cópia. Volte atrás e desmarque o arranque para instalar sem o alterar.'
     else if RegQueryStringValue(HKCU, RunKey, Entry, Old) and (Old <> CommandLine) and
+      (Pos('WINHANCE_RUST_FASE23.1.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
       (Pos('WINHANCE_RUST_FASE23.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
       (Pos('WINHANCE_RUST_FASE20.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
       (Pos('WINHANCE_RUST_FASE19.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
@@ -102,6 +103,7 @@ begin
   Old := '';
   RegQueryStringValue(HKCU, RunKey, Entry, Old);
   if (Old <> '') and (Old <> CommandLine) and
+    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase23.1.exe" --native-logon')) <> 0) and
     (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase23.exe" --native-logon')) <> 0) and
     (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase20.exe" --native-logon')) <> 0) and
     (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase19.exe" --native-logon')) <> 0) and

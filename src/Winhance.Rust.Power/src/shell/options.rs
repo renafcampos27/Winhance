@@ -190,7 +190,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.23.1";
+pub const VERSION: &str = "26.06.12.23.2";
 pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {

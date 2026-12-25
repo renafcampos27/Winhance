@@ -144,10 +144,17 @@ pub unsafe extern "system" fn winhance_displays(full: u32, size: u32, visit: Opt
     0
 }
 
+/// Windows reports how much of the record it filled in. Current versions stop
+/// after the refresh rate and leave out the colour and panning fields.
+fn known_size(size: u16) -> bool {
+    let shortest = std::mem::offset_of!(DEVMODEW, dmDisplayFrequency) + size_of::<u32>();
+    (shortest..=size_of::<DEVMODEW>()).contains(&usize::from(size))
+}
+
 pub fn change(adapter: &[u16; 32], mode: &DEVMODEW, flags: CDS_TYPE) -> i32 {
     if adapter[0] == 0
         || !adapter.contains(&0)
-        || mode.dmSize as usize != size_of::<DEVMODEW>()
+        || !known_size(mode.dmSize)
         || mode.dmDriverExtra != 0
         || !matches!(flags, CDS_TEST | CDS_UPDATEREGISTRY)
     {
@@ -189,4 +196,26 @@ pub unsafe extern "system" fn winhance_display_change(
             CDS_UPDATEREGISTRY
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_record_sizes_of_windows_are_accepted() {
+        assert!(known_size(188) && known_size(220));
+        assert!(!known_size(0) && !known_size(187) && !known_size(221));
+    }
+
+    /// CDS_TEST asks the driver and never changes the screen.
+    #[test]
+    fn windows_accepts_the_current_rate_of_every_screen() {
+        for screen in screens() {
+            let mut mode = screen.mode;
+            mode.dmFields = DM_DISPLAYFREQUENCY;
+            let code = change(&screen.adapter, &mode, CDS_TEST);
+            assert_eq!(code, DISP_CHANGE_SUCCESSFUL, "{}", screen.label);
+        }
+    }
 }

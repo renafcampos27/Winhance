@@ -1259,16 +1259,15 @@ pub fn menu(main: HWND, anchor: HWND, side: bool, items: &[Choice]) -> Option<us
         DestroyMenu(menu);
         if picked == 0 {
             // A click on the same button only closes the menu.
-            let mut msg = MSG::default();
-            let (first, last) = (WM_LBUTTONDOWN, WM_LBUTTONDOWN);
-            if PeekMessageW(&mut msg, anchor, first, last, PM_REMOVE) == 0 {
-                PeekMessageW(
-                    &mut msg,
-                    anchor,
-                    WM_LBUTTONDBLCLK,
-                    WM_LBUTTONDBLCLK,
-                    PM_REMOVE,
-                );
+            for button in [WM_LBUTTONDOWN, WM_LBUTTONDBLCLK] {
+                let mut msg = MSG::default();
+                if PeekMessageW(&mut msg, anchor, button, button, PM_REMOVE) != 0
+                    && msg.message == WM_QUIT
+                {
+                    // The request to end the program ignores the filter.
+                    PostQuitMessage(msg.wParam as i32);
+                    break;
+                }
             }
         }
         (picked as usize).checked_sub(1)

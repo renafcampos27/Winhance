@@ -25,7 +25,7 @@ fn resolve_entries(
     entries.sort_by_key(|entry| unique_screen(connected, &entry.monitor_id).is_none());
     for mut entry in entries {
         if entry.monitor_id.trim().is_empty() || entry.hertz <= 1 {
-            return Err("Invalid setting in the saved display profile.".into());
+            return Err("O perfil de ecrã guardado tem um valor inválido.".into());
         }
         let exact = unique_screen(connected, &entry.monitor_id).is_some();
         if !exact
@@ -37,7 +37,10 @@ fn resolve_entries(
         let key = entry.monitor_id.to_ascii_lowercase();
         if let Some(&(hz, previous_exact)) = targets.get(&key) {
             if previous_exact == exact && hz != entry.hertz {
-                return Err("Conflicting saved refresh rates. Select a rate in Energy.".into());
+                return Err(
+                    "Há duas frequências guardadas para o mesmo ecrã. Escolha uma na página Ecrãs."
+                        .into(),
+                );
             }
             continue;
         } else {
@@ -113,7 +116,7 @@ fn check_active(plan: Guid) -> Result<(), String> {
     if active_scheme() == Ok(plan) {
         Ok(())
     } else {
-        Err("The active plan changed before applying the refresh rate.".into())
+        Err("O plano ativo mudou antes de aplicar a frequência.".into())
     }
 }
 
@@ -175,7 +178,7 @@ fn apply_rate(
     }
     if !io.supported(before, hertz) {
         return Err(format!(
-            "{hertz} Hz is not available at {}×{}.",
+            "{hertz} Hz não está disponível em {}×{}.",
             before.mode.dmPelsWidth, before.mode.dmPelsHeight
         ));
     }
@@ -185,14 +188,14 @@ fn apply_rate(
     let tested = io.change(before, &requested, CDS_TEST);
     if tested != DISP_CHANGE_SUCCESSFUL {
         return Err(format!(
-            "Windows rejected the {hertz} Hz test (code {tested})."
+            "O Windows não aceitou {hertz} Hz neste ecrã (código {tested})."
         ));
     }
     io.require_plan()?;
     if !io.current(monitor).is_some_and(|screen| {
         screen.adapter == before.adapter && matches(&screen.mode, &before.mode)
     }) {
-        return Err("The display mode or connection changed during the test.".into());
+        return Err("O modo ou a ligação do ecrã mudou durante o teste.".into());
     }
     let code = io.change(before, &requested, CDS_UPDATEREGISTRY);
     let actual = io.current(monitor);
@@ -212,12 +215,12 @@ fn apply_rate(
             })
     });
     let status = if restored {
-        "The previous mode was restored."
+        "O modo anterior foi reposto."
     } else {
-        "Could not confirm the previous mode."
+        "Não foi possível confirmar o modo anterior."
     };
     Err(format!(
-        "Windows did not confirm {hertz} Hz (code {code}). {status}"
+        "O Windows não confirmou {hertz} Hz (código {code}). {status}"
     ))
 }
 
@@ -378,7 +381,7 @@ mod tests {
         assert!(
             apply_rate(&mut display, "monitor", &before, 60)
                 .unwrap_err()
-                .contains("previous mode was restored")
+                .contains("modo anterior foi reposto")
         );
         assert!(matches(&display.screen.mode, &before.mode));
         assert_eq!(display.calls.last(), Some(&(CDS_UPDATEREGISTRY, 144)));

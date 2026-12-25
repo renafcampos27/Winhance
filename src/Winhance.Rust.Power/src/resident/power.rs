@@ -53,7 +53,7 @@ struct Entry {
 fn validate(profile: Snapshot, scheme: Guid) -> Result<Vec<Entry>, String> {
     if profile.version != 1 || profile.plan_guid.parse() != Ok(scheme) || profile.values.is_empty()
     {
-        return Err("Invalid saved power profile.".into());
+        return Err("O perfil de energia guardado não é válido.".into());
     }
     let rules = rules()?;
     let mut keys = HashSet::new();
@@ -158,7 +158,7 @@ fn require_active(io: &impl PowerIo, expected: Guid) -> Result<(), String> {
     if current == expected {
         Ok(())
     } else {
-        Err("The active plan changed during application.".into())
+        Err("O plano ativo mudou durante a aplicação.".into())
     }
 }
 
@@ -315,7 +315,7 @@ fn switch_to(
     cause: &str,
 ) -> Result<(), String> {
     if !prefs.assigned(scheme) {
-        return Err("The selected shortcut is no longer an installed power plan.".into());
+        return Err("O plano deste atalho já não está instalado.".into());
     }
     activate_installed(io, scheme, prefs, cause)
 }
@@ -327,7 +327,7 @@ fn activate_installed(
     cause: &str,
 ) -> Result<(), String> {
     if !installed(scheme)? {
-        return Err("The selected shortcut is no longer an installed power plan.".into());
+        return Err("O plano deste atalho já não está instalado.".into());
     }
     let active = io
         .active()
@@ -361,7 +361,7 @@ fn profile_entries(
     };
     require_active(io, scheme)?;
     if !installed(scheme)? {
-        return Err("The active plan is no longer installed.".into());
+        return Err("O plano ativo já não está instalado.".into());
     }
     let snapshot = Snapshot::deserialize(profile).map_err(|error| error.to_string())?;
     let mut entries = validate(snapshot, scheme)?;

@@ -381,3 +381,17 @@ Not verified: a physical mouse, touchpad and keyboard, a real click on the tray 
 Copies in Downloads
 - Winhance_Rust_Fase23.1.exe, SHA-256 3F5622939147F614A87407170B85A107A3120CD678BF57AD4C9212DAEE68247C
 - Instalar_Winhance_Rust_Fase23.1.exe, SHA-256 D8FAA37DF76EB3419338D9B6DAA8A28DD104D6C7E7A91C51D0A62989DFD367B6
+
+### Rust stage 23.2 · Refresh rate changes · 25 December 2026
+
+The tray reported that Windows rejected 60 Hz with code -5. Windows was never asked. It returns display modes with a record size of 188 bytes, and src/display.rs accepted only 220, so every rate change failed on every screen. Both sizes are accepted now. The remaining English messages of the display and power code are in Portuguese.
+
+Checked: examples/display_probe.rs asks the driver with CDS_TEST, which changes nothing. Before the fix both connected screens returned -5 for 60 and 144 Hz. Now all four return 0. A test covers the record sizes and asks for the current rate of every connected screen. Rust tests, clicks, pages, refusals and an isolated upgrade from 23.1 were repeated, see artifacts/stage23.2.
+
+Twice, a test window of an earlier 23.2 build disappeared but its process took more than five seconds to end after a list had been open. More than 100 further closes per version did not repeat it and the cause is unknown. The code that skips the second click on a list now passes on a pending request to quit.
+
+Not verified: a real switch between 144 and 60 Hz.
+
+Copies in Downloads
+- Winhance_Rust_Fase23.2.exe, SHA-256 0B509C6F2357EE53DA92F806C057E141AD62DC8A78DAABC1FE6F5563020B73BE
+- Instalar_Winhance_Rust_Fase23.2.exe, SHA-256 EFF923BC130584FD5A2BE6C341CF3F9BFE2C0DBA9CEFB70E5AC1BAA960C185E2
