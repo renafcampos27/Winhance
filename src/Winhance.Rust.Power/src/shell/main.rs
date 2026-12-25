@@ -33,6 +33,7 @@ mod review;
 mod rules;
 mod software;
 mod system;
+mod tasks;
 mod theme;
 mod tweaks;
 mod ui;
@@ -158,13 +159,14 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
                 76,
                 Cmd::Go(page),
             );
+            // Short windows bring the entries closer together.
+            let step = ((height - 146) / 9).clamp(50, 62);
             let y = if page == Page::Settings {
                 height - 130
             } else {
-                // Short windows bring the entries closer together.
-                12 + page.index() as i32 * ((height - 146) / 8).clamp(54, 62)
+                12 + page.index() as i32 * step
             };
-            list.push((control, Rect::new(8, y, 76, 54)));
+            list.push((control, Rect::new(8, y, 76, step.min(54))));
         }
         let more = Kind::Nav {
             glyph: "\u{E712}",
@@ -561,8 +563,9 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
             }
             VK_NEXT => ui::scroll_by(ui::page_height() - 48),
             VK_PRIOR => ui::scroll_by(48 - ui::page_height()),
-            49..=57 if control => {
-                let page = key as usize - 49;
+            48..=57 if control => {
+                // Zero stands for the tenth page.
+                let page = (key as usize + 1) % 10;
                 ui::focus_nav(page);
                 actions::post(Cmd::Go(PAGES[page]), null_mut());
             }

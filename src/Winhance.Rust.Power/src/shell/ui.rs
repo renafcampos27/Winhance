@@ -984,7 +984,7 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
                 c.icon(glyph, Rect::new(0, 7, w, 26), 22, pal.sections[section]);
                 c.text(
                     &control.text,
-                    Rect::new(2, 35, w - 4, 18),
+                    Rect::new(2, h - 19, w - 4, 18),
                     12,
                     if on { pal.ink } else { pal.soft },
                     on,

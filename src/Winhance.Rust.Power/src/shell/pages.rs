@@ -20,17 +20,19 @@ pub enum Page {
     Screens,
     Automation,
     Privacy,
+    System,
     Customize,
     Apps,
     Settings,
 }
-pub const PAGES: [Page; 9] = [
+pub const PAGES: [Page; 10] = [
     Page::Plans,
     Page::Energy,
     Page::Processor,
     Page::Screens,
     Page::Automation,
     Page::Privacy,
+    Page::System,
     Page::Customize,
     Page::Apps,
     Page::Settings,
@@ -47,6 +49,7 @@ impl Page {
             Self::Screens => "\u{E7F4}",
             Self::Automation => "\u{E945}",
             Self::Privacy => "\u{EA18}",
+            Self::System => "\u{EC4A}",
             Self::Customize => "\u{E771}",
             Self::Apps => "\u{E71D}",
             Self::Settings => "\u{E713}",
@@ -60,6 +63,7 @@ impl Page {
             Self::Screens => "Ecrãs",
             Self::Automation => "Automação",
             Self::Privacy => "Privacidade",
+            Self::System => "Sistema",
             Self::Customize => "Personalizar",
             Self::Apps => "Aplicações",
             Self::Settings => "Definições",
@@ -69,6 +73,7 @@ impl Page {
         match self {
             Self::Plans => "Planos de energia",
             Self::Privacy => "Privacidade e segurança",
+            Self::System => "Desempenho e sistema",
             Self::Apps => "Aplicações e funcionalidades",
             other => other.name(),
         }
@@ -81,6 +86,7 @@ impl Page {
             Self::Screens => "Frequência de cada ecrã em cada plano",
             Self::Automation => "Mude de plano com o carregador, a bateria e as aplicações",
             Self::Privacy => "O que o Windows recolhe, mostra e partilha",
+            Self::System => "Jogos, serviços, tarefas, efeitos, atualizações, som e notificações",
             Self::Customize => "Explorador, barra de tarefas, menu Iniciar e tema",
             Self::Apps => "Instale ou remova aplicações e componentes do Windows",
             Self::Settings => "Aspeto, arranque, atalhos do ícone e cópias",
@@ -94,12 +100,21 @@ impl Page {
         self.per_plan() || self.option_page() || self == Self::Apps
     }
     pub fn option_page(self) -> bool {
-        matches!(self, Self::Privacy | Self::Customize)
+        matches!(self, Self::Privacy | Self::System | Self::Customize)
     }
     /// Parts of the longer pages.
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
             Self::Privacy => &["Windows", "Inteligência artificial"],
+            Self::System => &[
+                "Jogos",
+                "Serviços",
+                "Tarefas",
+                "Efeitos",
+                "Atualizações",
+                "Som",
+                "Notificações",
+            ],
             Self::Customize => &["Explorador", "Barra de tarefas", "Menu Iniciar", "Tema"],
             Self::Apps => &["Do Windows", "Funcionalidades", "Outras"],
             _ => &[],
@@ -134,7 +149,7 @@ impl Filter {
 pub fn build(app: &App) -> Vec<Item> {
     let search = app.search.trim().to_lowercase();
     match app.page {
-        Page::Privacy | Page::Customize => options_page(app.page, &app.data, &search, app.tab),
+        page if page.option_page() => options_page(app.page, &app.data, &search, app.tab),
         Page::Apps => software_page(app, &search),
         page => content(page, &app.data, &search, app.light),
     }
@@ -185,6 +200,13 @@ fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize) -> Vec<It
         }
         match (page, tweak.page) {
             (Page::Privacy, Place::Privacy) => tab == usize::from(tweak.intelligence()),
+            (Page::System, Place::Games) => tab == 0,
+            (Page::System, Place::Services) => tab == 1,
+            (Page::System, Place::Tasks) => tab == 2,
+            (Page::System, Place::Effects) => tab == 3,
+            (Page::System, Place::Updates) => tab == 4,
+            (Page::System, Place::Sound) => tab == 5,
+            (Page::System, Place::Notices) => tab == 6,
             (Page::Customize, Place::Explorer) => tab == 0,
             (Page::Customize, Place::Taskbar) => tab == 1,
             (Page::Customize, Place::Start) => tab == 2,
@@ -202,6 +224,18 @@ fn tweak_icon(tweak: &Tweak) -> &'static str {
     let id = &*tweak.id;
     let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
     match tweak.page {
+        Place::Services => "\u{E912}",
+        Place::Tasks => "\u{E823}",
+        Place::Effects => "\u{E7F4}",
+        Place::Updates => "\u{E895}",
+        Place::Sound => "\u{E767}",
+        Place::Notices => "\u{EA8F}",
+        Place::Games if has(&["virtualization", "memory-integrity"]) => "\u{E72E}",
+        Place::Games if has(&["hotkey"]) => "\u{E765}",
+        Place::Games if has(&["mouse"]) => "\u{E962}",
+        Place::Games if has(&["network", "nagle"]) => "\u{E774}",
+        Place::Games if has(&["cpu", "win32", "responsiveness", "svchost"]) => "\u{E950}",
+        Place::Games => "\u{E7FC}",
         _ if has(&["lock-screen", "uac", "security", "defender"]) => "\u{E72E}",
         _ if has(&["edge"]) => "\u{E774}",
         _ if tweak.intelligence() => "\u{E99A}",
@@ -243,8 +277,15 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
     if default {
         pills.push((Tone::Plain, "Predefinição"));
     }
+    // Windows shows the state of some tasks only to administrators.
+    let hidden = now.is_none() && tweak.tasks();
     if now.is_none() {
-        pills.push((Tone::Plain, "Personalizado"));
+        let text = if hidden {
+            "Desconhecido"
+        } else {
+            "Personalizado"
+        };
+        pills.push((Tone::Plain, text));
     }
     let note = match &blocked {
         Some(reason) => format!(". {reason}"),
@@ -252,7 +293,7 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
         None => String::new(),
     };
     let mut controls = Vec::new();
-    if tweak.toggle {
+    if tweak.toggle && !hidden {
         let on = now == Some(1);
         let toggle = Control::toggle(on, &tweak.title, Cmd::Tweak(id, usize::from(!on)));
         let name = format!("{}{note}", toggle.name);
@@ -294,7 +335,10 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
         title: tweak.title.clone(),
         detail: tweak.detail.clone(),
         pills,
-        warning: blocked.unwrap_or_default(),
+        warning: match blocked {
+            None if hidden => "O Windows só mostra o estado desta tarefa a administradores.".into(),
+            blocked => blocked.unwrap_or_default(),
+        },
         controls,
     }
 }
@@ -969,7 +1013,7 @@ mod tests {
             })
             .sum()
         };
-        let options = count(Page::Privacy) + count(Page::Customize);
+        let options = count(Page::Privacy) + count(Page::System) + count(Page::Customize);
         assert_eq!(options, tweaks::all().len());
         assert_eq!(count(Page::Apps), software::all().len());
     }

@@ -1,8 +1,8 @@
 1 24 "winhance.manifest"
 101 ICON "../Winhance.UI/Assets/AppIcons/winhance-rocket.ico"
 1 VERSIONINFO
-FILEVERSION 26,6,12,233
-PRODUCTVERSION 26,6,12,233
+FILEVERSION 26,6,12,240
+PRODUCTVERSION 26,6,12,240
 FILETYPE 1
 BEGIN
     BLOCK "StringFileInfo"
@@ -10,10 +10,10 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Winhance - Native preview"
-            VALUE "FileVersion", "26.06.12.23.3"
+            VALUE "FileVersion", "26.06.12.24"
             VALUE "ProductName", "Winhance (renafcampos27) - Native preview"
-            VALUE "ProductVersion", "26.06.12.23.3"
-            VALUE "OriginalFilename", "Winhance_Rust_Fase23.3.exe"
+            VALUE "ProductVersion", "26.06.12.24"
+            VALUE "OriginalFilename", "Winhance_Rust_Fase24.exe"
         END
     END
     BLOCK "VarFileInfo"

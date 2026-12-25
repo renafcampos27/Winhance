@@ -418,3 +418,26 @@ Not verified: the new installer over the real installation, and Narrator speech.
 Copies in Downloads
 - Winhance_Rust_Fase23.3.exe, SHA-256 F093F7A9EAA69CF4144131AA6CF911A27A96405AD4527DBAF5BEF09BF6ADBDF3
 - Instalar_Winhance_Rust_Fase23.3.exe, SHA-256 0D8DCE5DEA7A7E10229621ACE915A41825216CC573812F271DAC5DF38B17D9EB
+
+### Rust stage 24 · Performance and system · 25 December 2026
+
+A new page, Sistema, holds the rest of the original Optimize area: 144 options in seven tabs. Jogos has 41, Serviços 37, Tarefas 17, Efeitos 18, Atualizações 12, Som 7 and Notificações 12. The test PC shows 143. Services, tasks and devices that a PC does not have are left out.
+
+src/shell/tweaks.rs now also writes values for every network adapter or monitor, parts of a text value, scheduled tasks and service start types. src/shell/tasks.rs talks to the Task Scheduler and the service manager. A service that is missing is never created.
+
+- Windows hides some scheduled tasks from people without administrator rights. Those cards say Desconhecido until a change through the permission prompt has been confirmed, and only until Winhance closes.
+- Choices that the original marks as risky ask first. So does turning off memory integrity or virtualization-based security.
+- Changing one visual effect sets the preset to Personalizado, as in the original.
+
+Differences from the original
+- Not included: the DNS server choice, the touch keyboard service and restore points. The original runs scripts for them, and one renames a Windows system file.
+- Windows Update cannot be turned off completely. The original already refuses this. The other modes write the same policy values. They start a disabled update service again, but do not touch services that work or the update tasks.
+- After turning notifications off, sign in again or restart. The original restarts a service.
+
+Checked: 128 Rust test runs passed (9, 32 and 87). They write and read back every registry state of all options below a test key. On the test PC all 327 options that the original C# services can read gave the same state, apart from two that only show Personalizado differently. A scheduled task made for the check was turned off and on, and removed. The click, page, reuse, installer and refusal checks passed on 22 pages and tabs. Reading everything still takes about 28 ms.
+
+Not verified: any change to real Windows options from this page, changes to protected tasks or services with administrator rights, and the confirmation question on screen. See artifacts/stage24.
+
+Copies in Downloads
+- Winhance_Rust_Fase24.exe, SHA-256 530D9CDC7F4FBBA96AFFCC7DD695AB0E577DEACE0CD382375FAC02E84407BA1A
+- Instalar_Winhance_Rust_Fase24.exe, SHA-256 D61063761625C148A8452981B4637A40C7E2476C89116EFA8342D6C0C3AF31DF

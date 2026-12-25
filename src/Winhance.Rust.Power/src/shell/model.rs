@@ -227,7 +227,7 @@ fn print_times() {
     time("settings", || power::fields(id));
     time("system", system::read);
     time("tweaks", tweaks::States::read);
-    time("rules", || Config::read(&prefs.data));
+    let _ = time("rules", || Config::read(&prefs.data));
     let screens = time("screens", read_screens);
     time("all but screens", || {
         Snapshot::capture(None, Some(screens.clone()))

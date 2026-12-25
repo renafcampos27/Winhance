@@ -1,11 +1,11 @@
-//! Privacy and Customize options taken from the original Winhance.
+//! Privacy, System and Customize options taken from the original Winhance.
 //! Regenerate tweaks.json with extras/export_rust_options.py.
 //! Each state is a list of registry steps. Steps outside the user's own keys run
 //! in a second copy of this program that has administrator rights.
 use serde::Deserialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::{
     Foundation::*,
     Security::{Authorization::ConvertSidToStringSidW, *},
@@ -19,6 +19,9 @@ use windows_sys::Win32::{
 pub const ARGUMENT: &str = "--option";
 /// The user turned promotional content on or off as a whole.
 const MASTER: &str = "privacy-ads-promotional-master";
+/// The policy is spread over many values, so the original looks at a few of them.
+const UPDATES: &str = "updates-policy-mode";
+const UPDATE_KEY: &str = r"HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
 const TRAY_ICONS: &str = "taskbar-system-tray-icons-11";
 const TRAY_KEY: &str = r"HKCU\Control Panel\NotifyIconSettings";
 
@@ -49,6 +52,14 @@ enum Do {
     Byte,
     /// The same value in every subkey.
     Each,
+    /// Deletes the value in every subkey.
+    Drop,
+    /// One part of a text such as A=1;B=0;
+    Part,
+    /// Turns a scheduled task on or off.
+    Task,
+    /// Gives a service that is turned off its usual start type again.
+    Wake,
     /// Writes the transparent shortcut icon to the Windows folder.
     Icon,
 }
@@ -68,18 +79,22 @@ struct Step {
     index: usize,
     #[serde(rename = "m", default)]
     mask: u8,
+    #[serde(rename = "p", default)]
+    part: String,
 }
 #[derive(Deserialize)]
 struct Choice {
     #[serde(default)]
     name: String,
     steps: Vec<Step>,
+    /// Shown before this state is chosen.
+    warn: Option<String>,
     #[serde(rename = "match")]
     wanted: Option<HashMap<String, Option<Value>>>,
 }
 #[derive(Deserialize)]
 struct Read {
-    #[serde(rename = "k")]
+    #[serde(rename = "k", default)]
     key: String,
     /// Without a name the existence of the key is what counts.
     #[serde(rename = "n")]
@@ -91,11 +106,25 @@ struct Read {
     index: Option<usize>,
     #[serde(rename = "m")]
     mask: Option<u8>,
+    #[serde(rename = "p")]
+    part: Option<String>,
+    /// Every subkey has to agree.
+    #[serde(default)]
+    each: bool,
+    #[serde(default)]
+    task: String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
     Privacy,
+    Games,
+    Services,
+    Tasks,
+    Effects,
+    Updates,
+    Sound,
+    Notices,
     Explorer,
     Taskbar,
     Start,
@@ -119,6 +148,9 @@ pub struct Tweak {
     /// Options that the original also turns on.
     #[serde(default)]
     also: Vec<(String, usize)>,
+    /// Options that change first, such as the preset this one no longer follows.
+    #[serde(default)]
+    before: Vec<(String, usize)>,
     #[serde(default)]
     presets: Vec<Vec<(String, usize)>>,
     #[serde(default)]
@@ -144,7 +176,7 @@ pub fn all() -> &'static [&'static Tweak] {
     static HERE: OnceLock<Vec<&'static Tweak>> = OnceLock::new();
     HERE.get_or_init(|| {
         let (build, revision) = version();
-        let fits = |t: &&Tweak| t.fits(build, revision);
+        let fits = |t: &&Tweak| t.fits(build, revision) && t.present();
         everything().iter().filter(fits).collect()
     })
 }
@@ -172,17 +204,47 @@ impl Tweak {
                 (*low..=*high).contains(&build) && (build > *low || revision >= self.revision)
             })
     }
+    /// Services, tasks and devices that this PC does not have are left out.
+    fn present(&self) -> bool {
+        let mut parts = self.reads.iter().filter_map(|read| {
+            if !read.task.is_empty() {
+                return Some(crate::tasks::exists(&read.task));
+            }
+            if read.each {
+                return Some(!Hive::User.subkeys(&read.key).is_empty());
+            }
+            service(&read.key).map(|_| Hive::User.exists(&read.key))
+        });
+        parts
+            .next()
+            .is_none_or(|first| first || parts.any(|part| part))
+    }
+    pub fn warning(&self, state: usize) -> Option<&str> {
+        self.states.get(state)?.warn.as_deref()
+    }
+    /// A list with the start types of a service. The first one turns it off.
+    fn service(&self) -> bool {
+        !self.toggle && self.reads.iter().any(|read| service(&read.key).is_some())
+    }
+    pub fn tasks(&self) -> bool {
+        self.reads.iter().any(|read| !read.task.is_empty())
+    }
     /// Names of the states of a list option. An empty state cannot be chosen.
     pub fn names(&self) -> impl Iterator<Item = (usize, &str)> {
         let real = |(_, state): &(usize, &Choice)| !state.steps.is_empty();
         let states = self.states.iter().enumerate();
-        states.filter(real).map(|(i, state)| (i, &*state.name))
+        states.filter(real).map(|(i, state)| match i {
+            _ if !self.toggle => (i, &*state.name),
+            0 => (i, "Desligado"),
+            _ => (i, "Ligado"),
+        })
     }
     pub fn state_name(&self, state: Option<usize>) -> &str {
         match state {
             Some(0) if self.toggle => "Desligado",
             Some(1) if self.toggle => "Ligado",
             Some(state) => &self.states[state].name,
+            None if self.tasks() => "Desconhecido",
             None => "Personalizado",
         }
     }
@@ -205,11 +267,35 @@ impl Step {
     }
 }
 
+/// The name of the service that a key belongs to, if it is the key of one.
+fn service(key: &str) -> Option<&str> {
+    let start = r"hklm\system\currentcontrolset\services\";
+    let same = key.get(..start.len())?.eq_ignore_ascii_case(start);
+    key.get(start.len()..)
+        .filter(|name| same && !name.is_empty() && !name.contains('\\'))
+}
+/// Keeps the other parts of a text such as A=1;B=0;
+fn with_part(text: &str, name: &str, value: &str) -> String {
+    let mut parts: Vec<(&str, &str)> = text.split(';').filter_map(|p| p.split_once('=')).collect();
+    match parts.iter_mut().find(|p| p.0.eq_ignore_ascii_case(name)) {
+        Some(part) => part.1 = value,
+        None => parts.push((name, value)),
+    }
+    parts
+        .iter()
+        .map(|(name, value)| format!("{name}={value};"))
+        .collect()
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 fn check(status: u32) -> Result<(), u32> {
     if status == 0 { Ok(()) } else { Err(status) }
+}
+
+fn missing(error: u32) -> bool {
+    matches!(error, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
 }
 
 /// Where the short key names lead.
@@ -337,7 +423,6 @@ impl Hive {
     }
     fn run(&self, step: &Step) -> Result<(), u32> {
         let (key, name) = (&*step.key, &*step.name);
-        let missing = |error| matches!(error, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND);
         match step.action {
             Do::Make => self.make(key).map(|_| ()),
             Do::Remove => {
@@ -351,17 +436,40 @@ impl Hive {
                     _ => Ok(()),
                 }
             }
-            Do::Delete => {
-                let handle = match self.open(key, KEY_READ | KEY_SET_VALUE) {
-                    Err(error) if missing(error) => return Ok(()),
-                    other => other?,
+            Do::Delete => self.delete(key, name),
+            // Never invents a service that this PC does not have.
+            Do::Set if service(key).is_some() && !self.exists(key) => Ok(()),
+            Do::Set => self.set(key, step),
+            Do::Drop => {
+                for child in self.subkeys(key) {
+                    self.delete(&format!(r"{key}\{child}"), name)?;
+                }
+                Ok(())
+            }
+            Do::Part => {
+                let Some(Value::Text(value)) = &step.value else {
+                    return Err(ERROR_INVALID_PARAMETER);
                 };
-                match check(unsafe { RegDeleteValueW(handle.0, wide(name).as_ptr()) }) {
-                    Err(error) if !missing(error) => Err(error),
-                    _ => Ok(()),
+                let old = match self.value(key, name) {
+                    Some(Value::Text(text)) => text,
+                    _ => String::new(),
+                };
+                self.text(key, name, &with_part(&old, &step.part, value))
+            }
+            Do::Task | Do::Wake => {
+                let Some(Value::Number(value)) = step.value else {
+                    return Err(ERROR_INVALID_PARAMETER);
+                };
+                #[cfg(test)]
+                if let Self::Sandbox(_) = self {
+                    return self.write(key, "Test", REG_DWORD, &value.to_le_bytes());
+                }
+                if step.action == Do::Task {
+                    crate::tasks::enable(key, value == 1)
+                } else {
+                    crate::tasks::wake_service(key, value)
                 }
             }
-            Do::Set => self.set(key, step),
             Do::Each => {
                 for child in self.subkeys(key) {
                     self.set(&format!(r"{key}\{child}"), step)?;
@@ -386,6 +494,20 @@ impl Hive {
             }
             Do::Icon => self.icon(),
         }
+    }
+    fn delete(&self, key: &str, name: &str) -> Result<(), u32> {
+        let handle = match self.open(key, KEY_READ | KEY_SET_VALUE) {
+            Err(error) if missing(error) => return Ok(()),
+            other => other?,
+        };
+        match check(unsafe { RegDeleteValueW(handle.0, wide(name).as_ptr()) }) {
+            Err(error) if !missing(error) => Err(error),
+            _ => Ok(()),
+        }
+    }
+    fn text(&self, key: &str, name: &str, value: &str) -> Result<(), u32> {
+        let bytes: Vec<u8> = wide(value).iter().flat_map(|c| c.to_le_bytes()).collect();
+        self.write(key, name, REG_SZ, &bytes)
     }
     fn set(&self, key: &str, step: &Step) -> Result<(), u32> {
         let (kind, bytes) = match step.value.as_ref().ok_or(ERROR_INVALID_PARAMETER)? {
@@ -462,6 +584,16 @@ impl Read {
         let Some(name) = &self.name else {
             return Some(Now::Exists(hive.exists(&self.key)));
         };
+        if let Some(part) = &self.part {
+            let text = match hive.value(&self.key, name) {
+                Some(Value::Text(text)) => text,
+                _ => String::new(),
+            };
+            let mut parts = text.split(';').filter_map(|p| p.split_once('='));
+            let found = parts.find(|p| p.0.eq_ignore_ascii_case(part));
+            let found = found.map(|p| Value::Text(p.1.into()));
+            return found.or_else(|| self.default.clone()).map(Now::Value);
+        }
         let Some(index) = self.index else {
             return hive.value(&self.key, name).map(Now::Value);
         };
@@ -507,6 +639,21 @@ impl Tweak {
         if self.id == TRAY_ICONS {
             return tray_icons(hive);
         }
+        if self.id == UPDATES {
+            return Some(update_policy(hive));
+        }
+        if self.toggle && self.reads.iter().any(|read| read.each) {
+            let on = |read: &Read| {
+                let children = hive.subkeys(&read.key);
+                let on = |child: &String| {
+                    let name = read.name.as_deref().unwrap_or_default();
+                    let now = hive.value(&format!(r"{}\{child}", read.key), name);
+                    read.on(now.map(Now::Value).as_ref())
+                };
+                !children.is_empty() && children.iter().all(on)
+            };
+            return Some(self.reads.iter().any(on).into());
+        }
         let now = self.readings(hive);
         if self.toggle {
             let on = |read: &Read| read.on(now[read.slot()].as_ref());
@@ -543,6 +690,29 @@ impl Read {
         self.name.as_deref().unwrap_or("KeyExists")
     }
 }
+fn update_policy(hive: &Hive) -> usize {
+    let has = |name| hive.value(UPDATE_KEY, name).is_some();
+    let paused = [
+        "PauseUpdatesStartTime",
+        "PauseUpdatesExpiryTime",
+        "PausedQualityDate",
+        "PausedFeatureDate",
+    ];
+    if paused.into_iter().any(has) {
+        2
+    } else {
+        let later = hive.value(UPDATE_KEY, "DeferFeatureUpdates");
+        usize::from(later == Some(Value::Number(1)))
+    }
+}
+/// An earlier version could set aside two files of Windows Update.
+fn update_files_moved() -> bool {
+    let folder = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+    ["WaaSMedicSvc", "wuaueng"].iter().any(|name| {
+        let path = format!(r"{folder}\System32\{name}_BAK.dll");
+        std::path::Path::new(&path).exists()
+    })
+}
 fn tray_icons(hive: &Hive) -> Option<usize> {
     let shown: Vec<_> = hive
         .subkeys(TRAY_KEY)
@@ -558,14 +728,33 @@ fn tray_icons(hive: &Hive) -> Option<usize> {
     }
 }
 
+/// Changes that the administrator side made and checked, where this side cannot look.
+static CONFIRMED: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+
 /// The state of every option that exists here.
 #[derive(Clone, Default)]
 pub struct States(HashMap<&'static str, Option<usize>>);
 impl States {
     fn read_in(hive: &Hive) -> Self {
         let mut now = Self(HashMap::new());
-        for tweak in all() {
+        let real = matches!(hive, Hive::User);
+        let paths = all().iter().flat_map(|t| &t.reads).map(|read| &*read.task);
+        let paths: Vec<_> = paths.filter(|path| real && !path.is_empty()).collect();
+        let running = std::thread::spawn(move || crate::tasks::states(&paths));
+        for tweak in all().iter().filter(|tweak| !tweak.tasks()) {
             now.0.insert(&tweak.id, tweak.state_in(hive));
+        }
+        let running = running.join().unwrap_or_default();
+        let known = CONFIRMED.lock().map(|known| known.clone());
+        let known = known.unwrap_or_default();
+        for tweak in all().iter().filter(|tweak| tweak.tasks()) {
+            // Windows hides some tasks from people without administrator rights.
+            let paths = tweak.reads.iter().map(|read| &*read.task);
+            let parts = paths.filter(|path| crate::tasks::exists(path));
+            let parts: Option<Vec<bool>> = parts.map(|path| running.get(path).copied()).collect();
+            let state = parts.map(|parts| usize::from(parts.contains(&true)));
+            let state = state.or_else(|| known.get(&*tweak.id).copied());
+            now.0.insert(&tweak.id, state);
         }
         // The stored choice says nothing about later changes, so look at the parts.
         if let Some(master) = find(MASTER) {
@@ -591,11 +780,21 @@ impl States {
     }
     /// Why an option cannot be turned on now.
     pub fn blocked(&self, tweak: &Tweak) -> Option<String> {
+        if tweak.id == UPDATES && update_files_moved() {
+            let text =
+                "Uma versão antiga mudou ficheiros do Windows Update. Repare o Windows primeiro";
+            return Some(text.into());
+        }
         if self.get(&tweak.id).is_some_and(|state| state > 0) {
             return None;
         }
-        let unmet =
-            |(id, state): &&(String, usize)| find(id).is_some() && self.get(id) != Some(*state);
+        let unmet = |(id, state): &&(String, usize)| {
+            find(id).is_some_and(|other| match self.get(id) {
+                // A list only has to be something other than its first entry, turned off.
+                Some(now) if !other.toggle && *state == 1 && other.service() => now == 0,
+                now => now != Some(*state),
+            })
+        };
         let (id, state) = tweak.needs.iter().find(unmet)?;
         let other = find(id)?;
         let state = other.state_name(Some(*state)).to_lowercase();
@@ -611,13 +810,14 @@ impl States {
                 continue;
             };
             plan.push((tweak, state));
+            queue.extend(tweak.before.iter().map(|(id, state)| (&**id, *state)));
             if let Some(parts) = tweak.presets.get(state) {
                 queue.extend(parts.iter().map(|(id, state)| (&**id, *state)));
             }
             if tweak.toggle && state == 1 {
                 queue.extend(tweak.also.iter().map(|(id, state)| (&**id, *state)));
             }
-            if tweak.toggle && state == 0 {
+            if (tweak.toggle || tweak.service()) && state == 0 {
                 for other in all() {
                     let needs = other.needs.iter().any(|need| *need == (id.to_owned(), 1));
                     if needs && other.toggle && self.get(&other.id) == Some(1) {
@@ -633,6 +833,13 @@ impl States {
 /// Subkeys and values of the keys of this process, for the app list.
 pub fn subkeys(key: &str) -> Vec<String> {
     Hive::User.subkeys(key)
+}
+/// Also true for a key that is there but closed to this person.
+pub fn key_exists(key: &str) -> bool {
+    matches!(
+        Hive::User.open(key, KEY_READ),
+        Ok(_) | Err(ERROR_ACCESS_DENIED)
+    )
 }
 pub fn value(key: &str, name: &str) -> Option<Value> {
     Hive::User.value(key, name)
@@ -761,6 +968,15 @@ pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
         let pairs: Vec<_> = plan.iter().map(|(t, s)| format!("{}={s}", t.id)).collect();
         let args = format!("{ARGUMENT} {sid} {}", pairs.join(" "));
         result = check(crate::system::run_elevated(window, &args)?);
+        if result.is_ok()
+            && let Ok(mut known) = CONFIRMED.lock()
+        {
+            known.extend(
+                plan.iter()
+                    .filter(|(t, _)| t.tasks())
+                    .map(|(t, s)| (&*t.id, *s)),
+            );
+        }
     }
     let after = States::read();
     let wrong: Vec<_> = plan
@@ -949,7 +1165,8 @@ mod tests {
             for step in tweak.states.iter().flat_map(|state| &state.steps) {
                 let hive = step.key.split('\\').next().unwrap();
                 let known = ["HKCU", "HKLM", "HKCR"].contains(&hive);
-                assert!(known || step.action == Do::Icon, "{}", tweak.id);
+                let plain = matches!(step.action, Do::Icon | Do::Task | Do::Wake);
+                assert!(known != plain, "{}", tweak.id);
                 if step.action == Do::Remove {
                     assert!(step.key.split('\\').count() >= 4, "{}", step.key);
                 }
@@ -957,12 +1174,18 @@ mod tests {
         }
         for tweak in everything() {
             let presets = tweak.presets.iter().flatten();
-            for (id, state) in tweak.needs.iter().chain(&tweak.also).chain(presets) {
+            for (id, state) in tweak
+                .needs
+                .iter()
+                .chain(&tweak.also)
+                .chain(&tweak.before)
+                .chain(presets)
+            {
                 let other = everything().iter().find(|t| t.id == *id).expect(id);
                 assert!(*state < other.states.len());
             }
         }
-        assert_eq!(ids.len(), 220);
+        assert_eq!(ids.len(), 364);
     }
 
     /// Runs the real registry code for every option and state below a test key.
@@ -971,12 +1194,22 @@ mod tests {
         std::thread::scope(|scope| {
             for part in 0..4 {
                 scope.spawn(move || {
-                    for tweak in everything().iter().skip(part).step_by(4) {
+                    let written = |tweak: &&Tweak| !tweak.tasks();
+                    let all = everything().iter().filter(written);
+                    for tweak in all.skip(part).step_by(4) {
                         let area = Area::new(&tweak.id);
                         let hive = &area.0;
                         if tweak.id == TRAY_ICONS {
                             for child in ["1", "2"] {
                                 hive.make(&format!(r"{TRAY_KEY}\{child}")).unwrap();
+                            }
+                        }
+                        for read in &tweak.reads {
+                            if service(&read.key).is_some() {
+                                hive.make(&read.key).unwrap();
+                            }
+                            for child in ["{A}", "{B}"].iter().filter(|_| read.each) {
+                                hive.make(&format!(r"{}\{child}", read.key)).unwrap();
                             }
                         }
                         let order = (0..tweak.states.len()).chain((0..tweak.states.len()).rev());
@@ -1016,6 +1249,93 @@ mod tests {
             now[4] = old[4];
             assert_eq!(now, old);
         }
+    }
+
+    #[test]
+    fn parts_of_a_text_and_other_services_are_kept() {
+        assert_eq!(with_part("", "A", "1"), "A=1;");
+        assert_eq!(with_part("VRR=0;a=1;X=y=z;", "A", "0"), "VRR=0;a=0;X=y=z;");
+        let area = Area::new("parts");
+        let hive = &area.0;
+        let tweak = |id| everything().iter().find(|t| t.id == id).unwrap();
+        let (hdr, flip) = (
+            tweak("gaming-directx-auto-hdr"),
+            tweak("gaming-directx-flip-model"),
+        );
+        run_all(hive, &[(hdr, 1), (flip, 0)]).unwrap();
+        assert_eq!(
+            (hdr.state_in(hive), flip.state_in(hive)),
+            (Some(1), Some(0))
+        );
+        // A service that is not installed is never created.
+        let fax = tweak("gaming-fax-service");
+        run_all(hive, &[(fax, 0)]).unwrap();
+        assert!(!hive.exists(&fax.reads[0].key));
+        assert_eq!(
+            service(r"HKLM\SYSTEM\CurrentControlSet\Services\Fax"),
+            Some("Fax")
+        );
+        assert_eq!(
+            service(r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"),
+            None
+        );
+        // One network adapter that differs turns the whole option off.
+        let nagle = tweak("gaming-nagle-algorithm");
+        let key = &nagle.reads[0].key;
+        for child in ["a", "b"] {
+            hive.make(&format!(r"{key}\{child}")).unwrap();
+        }
+        assert_eq!(nagle.state_in(hive), Some(1));
+        run_all(hive, &[(nagle, 0)]).unwrap();
+        assert_eq!(nagle.state_in(hive), Some(0));
+    }
+
+    #[test]
+    fn visual_effects_follow_their_preset_until_one_changes() {
+        let mut now = States::default();
+        for tweak in all() {
+            now.0.insert(&tweak.id, Some(1));
+        }
+        let plan = now.plan("window-animation", 0);
+        assert_eq!(plan.len(), 2);
+        assert_eq!((&*plan[1].0.id, plan[1].1), ("visual-effects-mode", 3));
+        let fast = now.plan("visual-effects-mode", 2);
+        assert_eq!((fast.len(), fast[0].1), (18, 2));
+        assert!(fast[1..].iter().all(|(_, state)| *state == 0));
+    }
+
+    #[test]
+    fn a_service_that_is_off_blocks_what_depends_on_it() {
+        let Some(fetch) = find("gaming-performance-prefetch") else {
+            return;
+        };
+        let mut now = States::default();
+        now.0.insert("gaming-performance-prefetch", Some(0));
+        for (state, blocked) in [(0, true), (1, false), (2, false)] {
+            now.0.insert("gaming-sysmain-service", Some(state));
+            assert_eq!(now.blocked(fetch).is_some(), blocked, "{state}");
+        }
+        now.0.insert("gaming-performance-prefetch", Some(1));
+        assert_eq!(now.plan("gaming-sysmain-service", 0).len(), 2);
+        assert_eq!(now.plan("gaming-sysmain-service", 1).len(), 1);
+    }
+
+    #[test]
+    fn risky_choices_have_a_warning() {
+        let tweak = |id| everything().iter().find(|t| t.id == id).unwrap();
+        for id in [
+            "gaming-memory-integrity",
+            "gaming-virtualization-based-security",
+        ] {
+            assert!(tweak(id).warning(0).is_some() && tweak(id).warning(1).is_none());
+        }
+        let updates = tweak(UPDATES);
+        assert!(updates.warning(2).is_some() && updates.warning(0).is_none());
+        assert_eq!(
+            updates.names().count(),
+            3,
+            "the original refuses the last one"
+        );
     }
 
     #[test]
@@ -1078,7 +1398,7 @@ mod tests {
         assert!(
             all()
                 .iter()
-                .filter(|t| t.toggle)
+                .filter(|t| t.toggle && !t.tasks())
                 .all(|t| now.get(&t.id).is_some())
         );
     }

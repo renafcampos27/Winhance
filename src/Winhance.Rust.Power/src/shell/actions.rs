@@ -366,6 +366,12 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             });
         }
         Cmd::Tweak(id, state) => {
+            let warning = tweaks::find(id).and_then(|tweak| tweak.warning(state));
+            if let Some(text) = warning
+                && !options::confirm(main, &format!("{text}\n\nQuer continuar?"))
+            {
+                return Ok(Outcome::Nothing);
+            }
             let change = tweaks::change(main, id, state)?;
             with(|app| app.explorer |= change.explorer);
             return done(&change.text);

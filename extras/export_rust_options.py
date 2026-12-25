@@ -1,4 +1,4 @@
-"""Build the native window's Privacy and Customize options from the original definitions.
+"""Build the native window's Privacy, System and Customize options from the original definitions.
 
 1. dotnet run --project extras/DefinitionDump -- <Winhance.Core.dll> <definitions.json>
 2. python -X utf8 extras/export_rust_options.py <definitions.json>
@@ -17,7 +17,10 @@ TEXT = json.loads(
 OUT = ROOT / "src/Winhance.Rust.Power/src/shell"
 AREAS = [
     ("PrivacyAndSecurityOptimizations", "privacy"),
-    ("NotificationOptimizations", "privacy"),
+    ("GamingAndPerformanceOptimizations", "games"),
+    ("UpdateOptimizations", "updates"),
+    ("SoundOptimizations", "sound"),
+    ("NotificationOptimizations", "notices"),
     ("ExplorerCustomizations", "explorer"),
     ("TaskbarCustomizations", "taskbar"),
     ("StartMenuCustomizations", "start"),
@@ -25,6 +28,20 @@ AREAS = [
 ]
 # These clear layouts for good and cannot be undone, so they stay in the original.
 SKIP = {"start-menu-clean-10", "start-menu-clean-11", "taskbar-clean"}
+# These run scripts: network adapters, a renamed system file and restore points.
+SKIP |= {"gaming-dns-server", "gaming-touch-keyboard-service", "system-restore-protection"}
+UPDATES = "updates-policy-mode"
+# Groups of the long performance page that have a tab of their own.
+TABS = {"System Services": "services", "Scheduled Tasks": "tasks", "Visual Effects": "effects"}
+# Turning these off makes Windows easier to attack.
+PROTECTION = {"gaming-virtualization-based-security", "gaming-memory-integrity"}
+# Names that the Portuguese texts of the original leave in English.
+NAMES = {
+    "gaming-disable-mpo": "Sobreposição de múltiplos planos (MPO)",
+    "gaming-ai-fabric-service": "Serviço de IA do Windows (AI Fabric)",
+    "gaming-task-windows-ai": "Tarefas de IA do Windows",
+    "gaming-task-office-actions-server": "Tarefa de IA do Office (Actions Server)",
+}
 MASTER = "privacy-ads-promotional-master"
 HIVES = {
     "HKEY_CURRENT_USER": "HKCU",
@@ -44,6 +61,15 @@ def first(values):
 
 
 def step(reg, on, value=None, given=False):
+    row = plain_step(reg, on, value, given)
+    if reg.get("ApplyPerNetworkInterface") or reg.get("ApplyPerMonitor"):
+        row["do"] = {"set": "each", "delete": "drop"}[row["do"]]
+    if "CompositeStringKey" in reg:
+        row.update({"do": "part", "p": reg["CompositeStringKey"]})
+    return row
+
+
+def plain_step(reg, on, value, given):
     key, name = short(reg["KeyPath"]), reg.get("ValueName")
     if name is None:
         return {"do": "make" if on else "remove", "k": key}
@@ -96,6 +122,8 @@ def import_steps(content):
 
 
 def group(name):
+    if name is None:
+        return TEXT["SettingGroup_General"]
     plain = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
     for key in (plain, plain.replace("_", ""), name.replace(" ", "_")):
         if f"SettingGroup_{key}" in TEXT:
@@ -113,6 +141,8 @@ def states(s):
                 steps = [x for c in s["RegContents"] for x in import_steps(c.get(part) or "")]
             else:
                 steps = [step(r, on) for r in regs]
+                for task in s.get("ScheduledTaskSettings", []):
+                    steps.append({"do": "task", "k": task["TaskPath"], "v": int(on)})
             if s["Id"] == "explorer-customization-legacy-notepad" and on:
                 app = r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\notepad.exe"
                 steps.append({"do": "remove", "k": app})
@@ -121,7 +151,7 @@ def states(s):
     label = s.get("LocalizationId", s["Id"])
     for index, option in enumerate(s["ComboBox"]["Options"]):
         name = option["DisplayName"]
-        text = TEXT.get(name) or TEXT[f"Setting_{label}_Option_{index}"]
+        text = TEXT.get(name) or TEXT.get(f"Setting_{label}_Option_{index}") or TEXT[f"ServiceOption_{name}"]
         wanted = option.get("ValueMappings")
         steps = []
         if s["Id"] == "taskbar-system-tray-icons-11":
@@ -132,6 +162,8 @@ def states(s):
                     {"do": "set", "k": notify, "n": "SystemTrayChevronVisibility", "v": 1 - show},
                     {"do": "each", "k": r"HKCU\Control Panel\NotifyIconSettings", "n": "IsPromoted", "v": show},
                 ]
+        elif s["Id"] == UPDATES and index == 3:
+            pass  # The original refuses this one, because it changed protected files.
         elif s["Id"] != MASTER or index != 2:
             for r in regs:
                 key = r.get("ValueName", "KeyExists")
@@ -144,7 +176,12 @@ def states(s):
                     steps.append(step(r, True, value, True))
             if option.get("Script") == "Enabled":
                 steps.insert(0, {"do": "icon", "k": ""})
+        if s["Id"] == UPDATES and steps:
+            # Undoes services that an earlier version turned off.
+            steps += [{"do": "wake", "k": "wuauserv", "v": 3}, {"do": "wake", "k": "UsoSvc", "v": 2}]
         row = {"name": text, "steps": steps}
+        if option.get("Warning"):
+            row["warn"] = TEXT[f"Setting_{label}_OptionWarning_{index}"]
         if wanted is not None:
             row["match"] = wanted
         result.append(row)
@@ -156,6 +193,17 @@ def describe(detail, toggle, recommended):
     if toggle and recommended == 0:
         return re.sub(r"^(Desativa|Bloqueia|Impede) ", "Permite ", detail)
     return detail
+
+
+def unsigned(value):
+    """The registry keeps -1 as 4294967295."""
+    if isinstance(value, dict):
+        return {k: unsigned(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unsigned(v) for v in value]
+    if type(value) is int and value < 0:
+        return value & 0xFFFFFFFF
+    return value
 
 
 def toggle_level(s, field, explicit):
@@ -176,26 +224,31 @@ def toggle_level(s, field, explicit):
 def main():
     data = json.loads(Path(sys.argv[1]).read_text("utf-8"))
     settings = {}
-    notifications = set()  # Only those that the promotional master option controls.
     for name, page in AREAS:
         for key, value in data.items():
             if key.startswith(name + "."):
                 for s in value["Settings"]:
-                    settings[s["Id"]] = (page, s)
-                    if name.startswith("Notification"):
-                        notifications.add(s["Id"])
+                    settings[s["Id"]] = (TABS.get(s.get("GroupName"), page), s)
     presets = settings[MASTER][1]["SettingPresets"]
     result = []
     for identity, (page, s) in settings.items():
-        notification = identity in notifications
-        if identity in SKIP or (notification and identity not in presets["0"]):
+        if identity in SKIP:
             continue
+        # The promotional master option controls these, so they stay next to it.
+        notification = page == "notices" and identity in presets["0"]
+        if notification:
+            page = "privacy"
         label = s.get("LocalizationId", identity)
         toggle = s.get("InputType", "Toggle") == "Toggle"
-        needs = []
+        needs, before = [], []
         for d in s.get("Dependencies", []):
             kind = d.get("DependencyType", "RequiresEnabled")
             if kind == "RequiresValueBeforeAnyChange":
+                # The master option reads its parts instead.
+                if d["RequiredSettingId"] != MASTER:
+                    options = settings[d["RequiredSettingId"]][1]["ComboBox"]["Options"]
+                    names = [o["DisplayName"] for o in options]
+                    before.append([d["RequiredSettingId"], names.index(d["RequiredValue"])])
                 continue
             wanted = 1
             if kind == "RequiresSpecificValue":
@@ -207,17 +260,20 @@ def main():
         reads = []
         for r in s.get("RegistrySettings", []):
             row = {"k": short(r["KeyPath"])}
-            for ours, theirs in (("n", "ValueName"), ("on", "EnabledValue"), ("off", "DisabledValue"), ("default", "DefaultValue"), ("i", "BinaryByteIndex"), ("m", "BitMask")):
+            for ours, theirs in (("n", "ValueName"), ("on", "EnabledValue"), ("off", "DisabledValue"), ("default", "DefaultValue"), ("i", "BinaryByteIndex"), ("m", "BitMask"), ("p", "CompositeStringKey")):
                 if r.get(theirs) is not None:
                     row[ours] = r[theirs]
+            if r.get("ApplyPerNetworkInterface") or r.get("ApplyPerMonitor"):
+                row["each"] = True
             reads.append(row)
+        reads += [{"task": t["TaskPath"]} for t in s.get("ScheduledTaskSettings", [])]
         options = [] if toggle else s["ComboBox"]["Options"]
         pick = lambda f: next((i for i, o in enumerate(options) if o.get(f)), None)
         row = {
             "id": identity,
             "page": page,
-            "group": group(settings[MASTER][1]["GroupName"] if notification else s["GroupName"]),
-            "title": TEXT[f"Setting_{label}_Name"],
+            "group": group(settings[MASTER][1]["GroupName"] if notification else s.get("GroupName")),
+            "title": NAMES.get(identity) or TEXT[f"Setting_{label}_Name"],
             "detail": TEXT[f"Setting_{label}_Description"],
             "toggle": toggle,
             "choice": bool(s.get("IsSubjectivePreference")),
@@ -226,16 +282,24 @@ def main():
             "states": states(s),
             "reads": reads,
         }
-        row["detail"] = describe(row["detail"], toggle, row["recommended"])
+        if identity not in PROTECTION:
+            row["detail"] = describe(row["detail"], toggle, row["recommended"])
+        if s.get("ScheduledTaskSettings"):
+            row["default"] = int(all(t["DefaultState"] for t in s["ScheduledTaskSettings"]))
         if needs:
             row["needs"] = needs
+        if before:
+            row["before"] = before
         if s.get("AutoEnableSettingIds"):
             row["also"] = [[i, 1] for i in s["AutoEnableSettingIds"]]
         if s.get("ResolveUnmatchedToDefault"):
             row["loose"] = True
         if s.get("RestartProcess"):
             row["restart"] = s["RestartProcess"].lower()
-        if s.get("RequiresRestart"):
+        if identity in PROTECTION:
+            row["states"][0]["warn"] = f"AVISO: {row['detail']}."
+        # The original restarts a service for the first one. Signing in again does the same.
+        if s.get("RequiresRestart") or s.get("RestartService"):
             row["reboot"] = True
         limits = [22000 if s.get("IsWindows11Only") else 0, 21999 if s.get("IsWindows10Only") else 99999]
         builds = s.get("SupportedBuildRanges") or [[s.get("MinimumBuildNumber") or limits[0], s.get("MaximumBuildNumber") or limits[1]]]
@@ -247,8 +311,10 @@ def main():
             raise KeyError("MaximumBuildRevision")
         if identity == MASTER:
             row["presets"] = [[[k, int(v)] for k, v in presets[str(i)].items()] for i in (0, 1)]
+        elif s.get("SettingPresets"):
+            row["presets"] = [[[k, int(v)] for k, v in s["SettingPresets"][str(i)].items()] for i in range(len(s["SettingPresets"]))]
         result.append(row)
-    lines = ",\n".join("  " + json.dumps(row, ensure_ascii=False) for row in result)
+    lines = ",\n".join("  " + json.dumps(unsigned(row), ensure_ascii=False) for row in result)
     (OUT / "tweaks.json").write_text(f"[\n{lines}\n]\n", "utf-8", newline="\n")
     script = settings["explorer-customization-shortcut-arrow"][1]["PowerShellScripts"][0]["EnabledScript"]
     (OUT / "blank.ico").write_bytes(base64.b64decode(re.search(r"\$b64='([^']+)'", script).group(1)))

@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$out = Join-Path $root 'artifacts/stage23.3'
+$out = Join-Path $root 'artifacts/stage24'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\rc.exe' | Sort-Object FullName | Select-Object -Last 1
 if (!$rc) { throw 'Windows SDK resource compiler missing.' }
@@ -21,7 +21,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
     cargo rustc --features shell --bin winhance_shell --release --locked --target $target -- -C "link-arg=$resource"
     if ($LASTEXITCODE) { throw 'Release compilation failed.' }
-    $file = Join-Path $out 'Winhance_Rust_Fase23.3.exe'
+    $file = Join-Path $out 'Winhance_Rust_Fase24.exe'
     Copy-Item -LiteralPath "target/$target/release/winhance_shell.exe" -Destination $file -Force
     Get-FileHash -LiteralPath $file
 } finally {

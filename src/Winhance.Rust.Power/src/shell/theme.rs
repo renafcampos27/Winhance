@@ -39,7 +39,7 @@ pub struct Palette {
     pub bad: u32,
     pub bad_back: u32,
     pub pill: u32,
-    pub sections: [u32; 9],
+    pub sections: [u32; 10],
 }
 
 const DARK: Palette = Palette {
@@ -65,7 +65,8 @@ const DARK: Palette = Palette {
     bad_back: 0x442726,
     pill: 0x3e3e3e,
     sections: [
-        0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0x8fd16f, 0xff9fd0, 0x7fc4ff, 0xbdbdbd,
+        0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0x8fd16f, 0xff9a9a, 0xff9fd0, 0x7fc4ff,
+        0xbdbdbd,
     ],
 };
 const LIGHT: Palette = Palette {
@@ -91,7 +92,8 @@ const LIGHT: Palette = Palette {
     bad_back: 0xfde7e9,
     pill: 0xefefef,
     sections: [
-        0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x3b6e1a, 0xa8327a, 0x00639c, 0x5a5a5a,
+        0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x3b6e1a, 0xa4262c, 0xa8327a, 0x00639c,
+        0x5a5a5a,
     ],
 };
 
@@ -164,7 +166,7 @@ fn high_contrast() -> Option<Palette> {
             bad: ink,
             bad_back: back,
             pill: back,
-            sections: [ink; 9],
+            sections: [ink; 10],
         })
     }
 }
