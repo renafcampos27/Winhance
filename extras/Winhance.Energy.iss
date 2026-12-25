@@ -1,8 +1,10 @@
-﻿#define AppExe "Winhance_Rust_Fase23.2.exe"
+﻿#define BuiltExe "Winhance_Rust_Fase23.3.exe"
+; The installed name never changes, so shortcuts keep working after an update.
+#define AppExe "Winhance_Energia.exe"
 [Setup]
 AppId=renafcampos27.WinhanceEnergy
 AppName=Winhance Energia (renafcampos27)
-AppVersion=26.06.12.23.2
+AppVersion=26.06.12.23.3
 AppPublisher=renafcampos27
 AppPublisherURL=https://github.com/renafcampos27/Winhance
 AppUpdatesURL=https://github.com/renafcampos27/Winhance/releases
@@ -10,8 +12,8 @@ DefaultDirName={localappdata}\Programs\Winhance-Energy
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\artifacts\stage23.2
-OutputBaseFilename=Instalar_Winhance_Rust_Fase23.2
+OutputDir=..\artifacts\stage23.3
+OutputBaseFilename=Instalar_Winhance_Rust_Fase23.3
 SetupIconFile=..\src\Winhance.UI\Assets\AppIcons\winhance-rocket.ico
 UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
@@ -23,7 +25,7 @@ Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 [Tasks]
 Name: "startup"; Description: "Iniciar na área de notificação ao entrar no Windows e migrar o atalho anterior do Winhance"
 [Files]
-Source: "..\artifacts\stage23.2\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\artifacts\stage23.3\{#BuiltExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\Winhance Energia"; Filename: "{app}\{#AppExe}"
 [Run]
@@ -62,34 +64,106 @@ begin
     Log(GetExceptionMessage);
   end;
 end;
+function Version(Index: Integer): String;
+begin
+  case Index of
+    0: Result := '14';
+    1: Result := '15';
+    2: Result := '16';
+    3: Result := '17';
+    4: Result := '18';
+    5: Result := '19';
+    6: Result := '20';
+    7: Result := '23';
+    8: Result := '23.1';
+    9: Result := '23.2';
+  else
+    Result := '';
+  end;
+end;
+{ An entry that an earlier version of this program wrote. }
+function EarlierEntry(Entry: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  I := 0;
+  while Version(I) <> '' do begin
+    if Pos('WINHANCE_RUST_FASE' + Version(I) + '.EXE" --NATIVE-LOGON', Uppercase(Entry)) > 0 then Result := True;
+    I := I + 1;
+  end;
+end;
+function WindowClass(Index: Integer): String;
+begin
+  { The window comes first. It saves the field in use before it closes. }
+  case Index of
+    0: Result := 'WinhanceStage23Shell';
+    1: Result := 'WinhanceStage20Shell';
+    2: Result := 'WinhanceStage19Shell';
+    3: Result := 'WinhanceStage18Shell';
+    4: Result := 'WinhanceStage17Shell';
+    5: Result := 'WinhanceStage16Shell';
+    6: Result := 'WinhanceStage15Shell';
+    7: Result := 'WinhanceRustResidentV1';
+  else
+    Result := '';
+  end;
+end;
+{ Asks Winhance to close, the same way as Sair in its menu. }
+function CloseWinhance: Boolean;
+var
+  I, Tries: Integer;
+  Found: Boolean;
+begin
+  Result := True;
+  Found := False;
+  I := 0;
+  while WindowClass(I) <> '' do begin
+    if FindWindowByClassName(WindowClass(I)) <> 0 then begin
+      Found := True;
+      PostMessage(FindWindowByClassName(WindowClass(I)), 16, 0, 0);
+      Tries := 0;
+      while (FindWindowByClassName(WindowClass(I)) <> 0) and (Tries < 50) do begin
+        Sleep(100);
+        Tries := Tries + 1;
+      end;
+      if FindWindowByClassName(WindowClass(I)) <> 0 then begin
+        Result := False;
+        Exit;
+      end;
+    end;
+    I := I + 1;
+  end;
+  { The file stays locked for a moment after the window is gone. }
+  if Found then Sleep(500);
+end;
+{ Removes the programs of earlier versions, except one that still starts with Windows. }
+procedure RemoveEarlier;
+var
+  I: Integer;
+  Current, Name: String;
+begin
+  Current := '';
+  RegQueryStringValue(HKCU, RunKey, Entry, Current);
+  I := 0;
+  while Version(I) <> '' do begin
+    Name := 'Winhance_Rust_Fase' + Version(I) + '.exe';
+    if Pos(Uppercase(Name), Uppercase(Current)) = 0 then DeleteFile(ExpandConstant('{app}\') + Name);
+    I := I + 1;
+  end;
+end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Old: String;
 begin
   Result := '';
-  if (FindWindowByClassName('WinhanceRustResidentV1') <> 0) or
-     (FindWindowByClassName('WinhanceStage15Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage16Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage17Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage18Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage19Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage20Shell') <> 0) or
-     (FindWindowByClassName('WinhanceStage23Shell') <> 0) then
-    Result := 'Feche o Winhance e escolha Sair no ícone da área de notificação antes de continuar.'
+  if not CloseWinhance then
+    Result := 'O Winhance não fechou. Feche a janela, escolha Sair no ícone da área de notificação e tente de novo.'
   else if WizardIsTaskSelected('startup') then begin
     if Length(CommandLine) >= 260 then Result := 'Escolha uma pasta com um caminho mais curto.'
     else if FileExists(LinkPath) and (FileExists(SavedLink) or not LegacyLink) then
       Result := 'O atalho de arranque não foi reconhecido ou já existe uma cópia. Volte atrás e desmarque o arranque para instalar sem o alterar.'
-    else if RegQueryStringValue(HKCU, RunKey, Entry, Old) and (Old <> CommandLine) and
-      (Pos('WINHANCE_RUST_FASE23.1.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE23.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE20.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE19.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE18.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE17.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE16.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE15.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) and
-      (Pos('WINHANCE_RUST_FASE14.EXE" --NATIVE-LOGON',Uppercase(Old)) = 0) then
+    else if RegQueryStringValue(HKCU, RunKey, Entry, Old) and (Old <> CommandLine) and not EarlierEntry(Old) then
       Result := 'Já existe outra entrada de arranque. Desmarque a migração para a manter.';
   end;
 end;
@@ -98,19 +172,13 @@ var
   Old, Actual: String;
   Moved, Registered: Boolean;
 begin
+  if Step = ssDone then RemoveEarlier;
   if (Step <> ssPostInstall) or not WizardIsTaskSelected('startup') then Exit;
   Moved := False;
   Old := '';
   RegQueryStringValue(HKCU, RunKey, Entry, Old);
   if (Old <> '') and (Old <> CommandLine) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase23.1.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase23.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase20.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase19.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase18.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase17.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase16.exe" --native-logon')) <> 0) and
-    (CompareText(Old, ExpandConstant('"{app}\Winhance_Rust_Fase15.exe" --native-logon')) <> 0) then
+    not (EarlierEntry(Old) and (Pos(Uppercase(ExpandConstant('"{app}\')), Uppercase(Old)) = 1)) then
     if not RegWriteStringValue(HKCU, StateKey, 'PreviousRun', Old) then begin
       SuppressibleMsgBox('Não foi possível guardar a entrada anterior. Arranque inalterado.',mbError,MB_OK,IDOK);
       Exit;

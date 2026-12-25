@@ -89,9 +89,7 @@ fn read_screens() -> Vec<Screen> {
     display::screens()
         .into_iter()
         .map(|screen| Screen {
-            rates: crate::display::rates(&screen.monitor)
-                .map(|(_, rates)| rates)
-                .unwrap_or_default(),
+            rates: crate::display::rates(&screen),
             id: screen.monitor,
             name: screen.label,
             size: (screen.mode.dmPelsWidth, screen.mode.dmPelsHeight),
@@ -119,7 +117,19 @@ fn power_source() -> String {
 
 impl Snapshot {
     /// Screens are slow to list, so callers pass the known ones when they can.
+    /// The independent readings run side by side.
     pub fn capture(editing: Option<Guid>, screens: Option<Vec<Screen>>) -> Self {
+        std::thread::scope(|scope| {
+            let tweaks = scope.spawn(tweaks::States::read);
+            let screens = scope.spawn(|| screens.unwrap_or_else(read_screens));
+            let mut now = Self::power(editing);
+            now.tweaks = tweaks.join().unwrap_or_default();
+            now.screens = screens.join().unwrap_or_default();
+            now
+        })
+    }
+    /// Everything except the screens and the Windows options.
+    fn power(editing: Option<Guid>) -> Self {
         let prefs = options::read_prefs();
         let battery = power::battery_present();
         let active = active_scheme().ok();
@@ -149,11 +159,11 @@ impl Snapshot {
             saved: editing
                 .and_then(|id| power::saved(&prefs, id).ok())
                 .unwrap_or_default(),
-            screens: screens.unwrap_or_else(read_screens),
+            screens: Vec::new(),
             battery,
             source: power_source(),
             system: system::read(),
-            tweaks: tweaks::States::read(),
+            tweaks: Default::default(),
             rules: Config::read(&prefs.data),
             prefs,
         }
@@ -192,4 +202,35 @@ fn difference_names_only_the_side_that_changed() {
     );
     assert_eq!(difference(&setting, &saved(5, 0)), None);
     assert_eq!(difference(&setting, &HashMap::new()), None);
+}
+
+/// Prints how long each part of a reading takes. Run by hand with --release.
+#[test]
+#[ignore = "measurement"]
+fn print_times() {
+    fn time<T>(name: &str, run: impl Fn() -> T) -> T {
+        let mut all: Vec<_> = (0..15)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(run());
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        println!("{name}: median {:.2} ms, max {:.2} ms", all[7], all[14]);
+        run()
+    }
+    let prefs = time("preferences", options::read_prefs);
+    let battery = time("battery", power::battery_present);
+    let id = time("active", || active_scheme().unwrap());
+    time("one plan", || read_plan(id, String::new(), &prefs, battery));
+    time("settings", || power::fields(id));
+    time("system", system::read);
+    time("tweaks", tweaks::States::read);
+    time("rules", || Config::read(&prefs.data));
+    let screens = time("screens", read_screens);
+    time("all but screens", || {
+        Snapshot::capture(None, Some(screens.clone()))
+    });
+    time("all", || Snapshot::capture(None, None));
 }

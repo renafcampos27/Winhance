@@ -121,6 +121,14 @@ impl Control {
     fn same_kind(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
     }
+    /// Both can be drawn by the same Windows control.
+    fn same_class(&self, other: &Self) -> bool {
+        if self.edit() || other.edit() {
+            self.same_kind(other)
+        } else {
+            true
+        }
+    }
     fn same_window(&self, other: &Self) -> bool {
         self.cmd == other.cmd && self.same_kind(other)
     }
@@ -155,6 +163,8 @@ struct Block {
 }
 struct Placed {
     control: Control,
+    /// Scale that the font of a text field was set for.
+    dpi: i32,
     hwnd: HWND,
     label: HWND,
     area: Rect,
@@ -453,12 +463,33 @@ fn sync(
         focus_still(focus);
     }
 }
+/// Adds a window to a joint move, or moves it at once if Windows ran out of room.
+unsafe fn place(moves: HDWP, h: HWND, above: HWND, r: [i32; 4], flags: u32) -> HDWP {
+    unsafe {
+        if !moves.is_null() {
+            return DeferWindowPos(moves, h, above, r[0], r[1], r[2], r[3], flags);
+        }
+        SetWindowPos(h, above, r[0], r[1], r[2], r[3], flags);
+        null_mut()
+    }
+}
 /// Finds the current window of each wanted control, first by its exact command.
-fn pair_up(old: &[Placed], wanted: &[(Control, Rect)]) -> Vec<Option<usize>> {
+/// What is left over is used again, because new windows are slow. The ones in
+/// use never turn into another control.
+fn pair_up(old: &[Placed], wanted: &[(Control, Rect)], in_use: &[HWND]) -> Vec<Option<usize>> {
     let mut used = vec![false; old.len()];
     let mut pairs = vec![None; wanted.len()];
-    let tests: [fn(&Control, &Control) -> bool; 2] = [Control::same_window, Control::same_place];
-    for same in tests {
+    let tests: [fn(&Control, &Control) -> bool; 3] = [
+        Control::same_window,
+        Control::same_place,
+        Control::same_class,
+    ];
+    for (pass, same) in tests.into_iter().enumerate() {
+        if pass == 2 {
+            for (used, p) in used.iter_mut().zip(old) {
+                *used |= in_use.contains(&p.hwnd);
+            }
+        }
         for (index, (control, _)) in wanted.iter().enumerate() {
             if pairs[index].is_some() {
                 continue;
@@ -490,7 +521,7 @@ fn sync_controls(
     unsafe {
         let dpi = GetDpiForWindow(parent) as i32;
         let focus = GetFocus();
-        let pairs = pair_up(&old, &wanted);
+        let pairs = pair_up(&old, &wanted, &[focus, GetCapture()]);
         let in_order =
             old.len() == wanted.len() && pairs.iter().enumerate().all(|(i, pair)| *pair == Some(i));
         let mut lost = None;
@@ -510,6 +541,10 @@ fn sync_controls(
         let mut result: Vec<Placed> = Vec::with_capacity(wanted.len());
         // The window order is also the order of the Tab key.
         let mut above = HWND_TOP;
+        let mut corner = POINT::default();
+        ClientToScreen(parent, &mut corner);
+        // Moving everything in one step is much faster than one by one.
+        let mut moves = BeginDeferWindowPos(wanted.len() as i32 + 1);
         for (index, (control, area)) in wanted.into_iter().enumerate() {
             let (hwnd, label, before) = match pairs[index] {
                 Some(found) => {
@@ -523,60 +558,80 @@ fn sync_controls(
             };
             if !in_order {
                 SetWindowLongPtrW(hwnd, GWLP_ID, (first + index) as isize);
-                for h in [label, hwnd] {
-                    if !h.is_null() {
-                        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                        SetWindowPos(h, above, 0, 0, 0, 0, keep);
-                        above = h;
-                    }
+                if !label.is_null() {
+                    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    moves = place(moves, label, above, [0; 4], keep);
+                    above = label;
                 }
             }
             CONTROLS.with_borrow_mut(|c| c.insert(hwnd as usize, control.clone()));
-            if let Kind::Number { value, .. } = control.kind {
+            if let Kind::Number { value, max, .. } = control.kind {
+                if before.is_some_and(|b| b.cmd != control.cmd) {
+                    // The field belongs to another setting from now on.
+                    SendMessageW(hwnd, EM_SETMODIFY, 0, 0);
+                    SendMessageW(hwnd, EM_SETLIMITTEXT, max.to_string().len(), 0);
+                }
                 // Never overwrite what is being typed.
                 if SendMessageW(hwnd, EM_GETMODIFY, 0, 0) == 0 {
                     SetWindowTextW(hwnd, wide(&value.to_string()).as_ptr());
                 }
-            } else if before.is_some_and(|b| b.name != control.name) {
+            }
+            if before.is_some_and(|b| b.name != control.name) {
                 // The spoken name of a text field is in the label before it.
                 let named = if label.is_null() { hwnd } else { label };
                 SetWindowTextW(named, wide(&control.name).as_ptr());
             }
-            EnableWindow(hwnd, i32::from(control.enabled));
+            if (IsWindowEnabled(hwnd) != 0) != control.enabled {
+                EnableWindow(hwnd, i32::from(control.enabled));
+            }
             let r = if control.edit() {
-                SendMessageW(
-                    hwnd,
-                    WM_SETFONT,
-                    theme::font(scale(14, dpi), false, false) as usize,
-                    0,
-                );
-                // Setting a font adds margins, which would break the column.
-                SendMessageW(
-                    hwnd,
-                    EM_SETMARGINS,
-                    (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
-                    0,
-                );
+                if pairs[index].is_none_or(|found| old[found].dpi != dpi) {
+                    SendMessageW(
+                        hwnd,
+                        WM_SETFONT,
+                        theme::font(scale(14, dpi), false, false) as usize,
+                        0,
+                    );
+                    // Setting a font adds margins, which would break the column.
+                    SendMessageW(
+                        hwnd,
+                        EM_SETMARGINS,
+                        (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                        0,
+                    );
+                }
                 inner_edit(area, &control)
             } else {
                 area
             };
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                scale(r.x, dpi),
-                scale(r.y, dpi) - scroll,
+            let (x, y) = (scale(r.x, dpi), scale(r.y, dpi) - scroll);
+            let size = (
                 scale(r.x + r.w, dpi) - scale(r.x, dpi),
                 scale(r.y + r.h, dpi) - scale(r.y, dpi),
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
             );
+            let mut now = RECT::default();
+            GetWindowRect(hwnd, &mut now);
+            let still = (now.left - corner.x, now.top - corner.y) == (x, y)
+                && (now.right - now.left, now.bottom - now.top) == size;
+            if !(still && in_order) {
+                let mut flags = SWP_NOACTIVATE | SWP_NOCOPYBITS;
+                if in_order {
+                    flags |= SWP_NOZORDER;
+                }
+                moves = place(moves, hwnd, above, [x, y, size.0, size.1], flags);
+            }
+            above = hwnd;
             InvalidateRect(hwnd, null(), 0);
             result.push(Placed {
                 control,
+                dpi,
                 hwnd,
                 label,
                 area,
             });
+        }
+        if !moves.is_null() {
+            EndDeferWindowPos(moves);
         }
         let next = lost.and_then(|index| {
             let last = result.len().checked_sub(1)?;
@@ -1351,6 +1406,7 @@ mod tests {
             old.push(Placed {
                 area: place(&control).1,
                 control,
+                dpi: 96,
                 hwnd: (index + 1) as HWND,
                 label: null_mut(),
             });
@@ -1358,18 +1414,29 @@ mod tests {
         // The clicked switch asks for the opposite next time.
         let clicked = [switch("a", false), switch("b", true), switch("c", true)];
         let clicked: Vec<_> = clicked.iter().map(place).collect();
-        assert_eq!(pair_up(&old, &clicked), [Some(0), Some(1), Some(2)]);
+        assert_eq!(pair_up(&old, &clicked, &[]), [Some(0), Some(1), Some(2)]);
         // A new button before them, and one switch that is gone.
         let close = Control::button("Fechar", "", Cmd::CloseNotice);
         let moved = [close, switch("b", true), switch("c", true)];
         let moved: Vec<_> = moved.iter().map(place).collect();
-        assert_eq!(pair_up(&old, &moved), [None, Some(1), Some(2)]);
+        // It takes over the free window, unless that one is in use.
+        assert_eq!(pair_up(&old, &moved, &[]), [Some(0), Some(1), Some(2)]);
+        let first = old[0].hwnd;
+        assert_eq!(pair_up(&old, &moved, &[first]), [None, Some(1), Some(2)]);
+        // A button never becomes a text field.
+        let kind = Kind::Number {
+            value: 1,
+            max: 100,
+            unit: "%",
+        };
+        let field = [place(&Control::new(kind, "", 90, Cmd::Refresh))];
+        assert_eq!(pair_up(&old, &field, &[]), [None]);
         // Two buttons for the same option never share a window.
         let twice: Vec<_> = [switch("a", false), switch("a", false)]
             .iter()
             .map(place)
             .collect();
-        assert_eq!(pair_up(&old, &twice), [Some(0), None]);
+        assert_eq!(pair_up(&old, &twice, &[]), [Some(0), Some(1)]);
     }
 
     #[test]

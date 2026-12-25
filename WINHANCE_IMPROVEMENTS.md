@@ -395,3 +395,26 @@ Not verified: a real switch between 144 and 60 Hz.
 Copies in Downloads
 - Winhance_Rust_Fase23.2.exe, SHA-256 0B509C6F2357EE53DA92F806C057E141AD62DC8A78DAABC1FE6F5563020B73BE
 - Instalar_Winhance_Rust_Fase23.2.exe, SHA-256 EFF923BC130584FD5A2BE6C341CF3F9BFE2C0DBA9CEFB70E5AC1BAA960C185E2
+
+### Rust stage 23.3 · Speed and installer · 25 December 2026
+
+- Page changes and searches reuse the existing Windows controls and move them in one step. Unchanged fonts, states and positions are skipped.
+- Each screen is listed once per reading instead of once more for every screen. Screens, Windows options and power values are read side by side.
+- Repeated search and refresh commands that are still waiting run once.
+- The installer asks Winhance to close and waits up to five seconds for each window. If it stays open, nothing is installed.
+- The installed program is now always Winhance_Energia.exe. Earlier versions in the folder are removed, except one that Windows still starts. Pinned shortcuts to an old file name have to be pinned once more.
+
+Measured with artifacts/stage23.3/compare.py: test builds of 23.2 and 23.3 in turns, times taken inside the program with drawing included. Medians on this PC, with other programs open:
+- Start: 141 to 113 ms.
+- Opening Energia, Processador, Privacidade and Personalizar: 126 to 48 ms.
+- One key in the search box: 109 to 49 ms, worst case 414 to 187 ms.
+- F5: 174 to 115 ms.
+Memory did not change in a meaningful way. measure.py stops its clock too early, so its page, search and F5 times are not evidence.
+
+Checked: 123 Rust tests, 11 of 11 click checks, 15 pages and tabs, 14 of 14 installer checks in a test folder and key, and refusals without administrator rights. reuse.py compared 110 visits after random searches and page changes with freshly opened pages and found no difference. It caught a wrong spoken name in reused fields during this work.
+
+Not verified: the new installer over the real installation, and Narrator speech.
+
+Copies in Downloads
+- Winhance_Rust_Fase23.3.exe, SHA-256 F093F7A9EAA69CF4144131AA6CF911A27A96405AD4527DBAF5BEF09BF6ADBDF3
+- Instalar_Winhance_Rust_Fase23.3.exe, SHA-256 0D8DCE5DEA7A7E10229621ACE915A41825216CC573812F271DAC5DF38B17D9EB

@@ -1,15 +1,11 @@
 use crate::editor::Edit;
 use serde_json::json;
-pub fn rates(id: &str) -> Result<(u32, Vec<u32>), String> {
-    let connected = screens();
-    let screen = unique_screen(&connected, id).ok_or("Ecrã indisponível")?;
+/// The rates of a screen that was already found, without listing all again.
+pub fn rates(screen: &Screen) -> Vec<u32> {
     let mut list: Vec<_> = available_rates(screen).collect();
     list.sort_unstable();
     list.dedup();
-    if list.is_empty() {
-        return Err("Sem frequências compatíveis".into());
-    }
-    Ok((screen.mode.dmDisplayFrequency, list))
+    list
 }
 pub fn change(path: &Path, plan: Guid, id: &str, hz: u32) -> Result<(), String> {
     set_plan_rate(path, plan, plan, id, hz)

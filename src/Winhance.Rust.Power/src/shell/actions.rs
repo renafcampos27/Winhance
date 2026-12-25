@@ -127,7 +127,13 @@ pub fn failures() -> u32 {
     FAILURES.get()
 }
 pub fn post(cmd: Cmd, anchor: HWND) {
-    QUEUE.with_borrow_mut(|q| q.push_back((cmd, anchor as usize)));
+    let next = (cmd, anchor as usize);
+    // Fast typing and repeated news only need the last state once.
+    let repeats = matches!(next.0, Cmd::Search | Cmd::Sync(_) | Cmd::AppNews);
+    if repeats && QUEUE.with_borrow(|q| q.back() == Some(&next)) {
+        return;
+    }
+    QUEUE.with_borrow_mut(|q| q.push_back(next));
     unsafe { PostMessageW(main_window(), WM_APP + 20, 0, 0) };
 }
 /// Menus and dialogs run their own message loop, so nested calls only queue.
