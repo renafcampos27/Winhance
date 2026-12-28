@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Threading::{
@@ -34,6 +34,7 @@ use winhance_power::{Guid, active_scheme, visit_plans};
 const AUTOMATION_TIMER: usize = 1 << 40;
 const PAUSE_TIMER: usize = AUTOMATION_TIMER + 1;
 const KEYS_TIMER: usize = AUTOMATION_TIMER + 2;
+const BRIGHTNESS_TIMER: usize = AUTOMATION_TIMER + 3;
 const PAUSE: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Debug)]
@@ -59,6 +60,7 @@ pub(crate) enum Event {
     KeyFailed(String),
     Ready,
     PowerChanged(Option<bool>),
+    Brightness,
     CpuChanged,
     Edited,
     BindingsChanged,
@@ -181,6 +183,7 @@ struct Resident {
     /// The plans of this run of presses. Asking Windows again while it changes
     /// the plan can hold this thread, and the message, for almost a second.
     key_list: Vec<(tray::Plan, Symbol)>,
+    screen_hold: ScreenHold,
     flyout: flyout::Flyout,
     guard: cpu_guard::Guard,
     ac_line: Option<bool>,
@@ -231,6 +234,24 @@ fn power_source() -> (Option<bool>, Option<u8>) {
 }
 
 const KEY_SELECTION: &str = "escolhido com uma tecla";
+
+/// The plan key goes through plans on the way to another. A different screen
+/// frequency turns the screen black for a moment, so it waits until the person
+/// stays in a plan.
+#[derive(Default)]
+struct ScreenHold(Option<Instant>);
+impl ScreenHold {
+    const STAY: Duration = Duration::from_secs(3);
+    fn start(&mut self, now: Instant) {
+        self.0 = Some(now + Self::STAY);
+    }
+    /// Milliseconds still to wait, if any.
+    fn left(&self, now: Instant) -> Option<u32> {
+        let left = self.0?.checked_duration_since(now)?;
+        // Rounded up: a timer that comes too early would only wait again.
+        (!left.is_zero()).then(|| left.as_millis() as u32 + 1)
+    }
+}
 
 /// The kind of a plan does not change, so Windows is asked once for each.
 fn symbol(plan: &str) -> Symbol {
@@ -413,6 +434,7 @@ impl Resident {
     /// Names the plan with the press. The change itself takes longer, and
     /// several presses in a row are answered one by one.
     fn plan_key(&mut self) {
+        self.screen_hold.start(Instant::now());
         if self.key_goal.is_none() {
             let plans = self.key_plans().into_iter();
             self.key_list = plans
@@ -697,12 +719,23 @@ impl Resident {
             self.cycle.pending = false;
             return;
         }
+        if let Some(left) = self.screen_hold.left(Instant::now()) {
+            self.tray.schedule(left);
+            return;
+        }
         self.cycle.attempts += 1;
         self.start_operation(Work::Refresh(plan));
     }
 
     fn handle(&mut self, event: Event) -> bool {
-        let update_tip = self.native && !matches!(event, Event::Foreground(_) | Event::CpuChanged);
+        let update_tip = self.native
+            && !matches!(
+                event,
+                Event::Foreground(_)
+                    | Event::CpuChanged
+                    | Event::Brightness
+                    | Event::Retry(BRIGHTNESS_TIMER)
+            );
         let startup = matches!(event, Event::Ready) && !self.logon;
         let reset = matches!(
             event,
@@ -797,6 +830,17 @@ impl Resident {
             }
             Event::Suspended => self.automation.before_sleep = active_scheme().ok(),
             Event::Resumed if self.ready && self.native => self.resumed(),
+            // Moving the slider of Windows reports many levels. The last one counts.
+            Event::Brightness => unsafe {
+                SetTimer(self.tray.window_id() as _, BRIGHTNESS_TIMER, 300, None);
+            },
+            Event::Retry(BRIGHTNESS_TIMER) => {
+                // During a change of plan it is not clear yet whose level this is.
+                if !self.busy {
+                    unsafe { KillTimer(self.tray.window_id() as _, BRIGHTNESS_TIMER) };
+                    power::same_brightness();
+                }
+            }
             Event::Retry(AUTOMATION_TIMER) => {
                 unsafe { KillTimer(self.tray.window_id() as _, AUTOMATION_TIMER) };
                 self.scan_apps();
@@ -927,6 +971,12 @@ impl Resident {
                     Work::Select(plan, cause) => {
                         // The user decided. Drop an automatic change still waiting.
                         self.automation.pending = None;
+                        // A plan picked in the menu is final. A key may go on.
+                        if cause == KEY_SELECTION {
+                            self.screen_hold.start(Instant::now());
+                        } else if self.pending_steps == 0 {
+                            self.screen_hold = ScreenHold::default();
+                        }
                         let current = Self::current();
                         if let Err(error) = &result {
                             history::record(&format!("Falha na seleção do plano {plan} · {error}"));
@@ -1095,6 +1145,7 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
         pending_steps: 0,
         key_goal: None,
         key_list: Vec::new(),
+        screen_hold: ScreenHold::default(),
         flyout: flyout::Flyout::new(),
         guard: cpu_guard::Guard::default(),
         ac_line: power_source().0,
@@ -1144,7 +1195,6 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// Dispatches real window messages until the condition holds.
     fn pump_until(
@@ -1221,6 +1271,7 @@ mod tests {
             pending_steps: 0,
             key_goal: None,
             key_list: Vec::new(),
+            screen_hold: ScreenHold::default(),
             flyout: flyout::Flyout::new(),
             guard: cpu_guard::Guard::default(),
             ac_line: power_source().0,
@@ -1391,4 +1442,22 @@ fn the_plan_named_with_each_press_is_the_plan_the_presses_end_on() {
     });
     assert_eq!(heading(&plans, None), Some(1));
     assert_eq!(heading(&plans, Some("a plan that was removed")), Some(1));
+}
+
+#[test]
+fn the_screen_waits_until_a_plan_chosen_with_the_key_stays() {
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    let mut hold = ScreenHold::default();
+    // Without the key nothing waits.
+    assert_eq!(hold.left(start), None);
+    hold.start(start);
+    assert_eq!(hold.left(start), Some(3001));
+    assert_eq!(hold.left(after(2999)), Some(2));
+    assert_eq!(hold.left(after(3000)), None);
+    assert_eq!(hold.left(after(9000)), None);
+    // Another press starts the wait again.
+    hold.start(after(2000));
+    assert_eq!(hold.left(after(3000)), Some(2001));
+    assert_eq!(hold.left(after(5000)), None);
 }

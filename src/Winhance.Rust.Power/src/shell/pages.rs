@@ -864,7 +864,7 @@ fn function_keys(data: &Snapshot) -> Vec<Item> {
         Item::Card(Card {
             icon: "\u{E7F8}",
             title: "Disposição de portátil".into(),
-            detail: "Ecrã, brilho, som, captura, tecla Windows, painel tátil e Claude. A F4 fica como está"
+            detail: "Ecrã, som, captura, tecla Windows, painel tátil e Claude. As outras ficam com a função normal"
                 .into(),
             controls: vec![
                 Control::button("Usar sugestão", "\u{E73E}", Cmd::KeysAll(true)),

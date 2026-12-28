@@ -27,11 +27,17 @@ const ICON_MESSAGE: u32 = WM_APP + 1;
 const WAKE_MESSAGE: u32 = WM_APP + 2;
 const MONITOR_ARRIVED: u32 = WM_APP + 3;
 // Active plan, charger and battery percentage. All arrive as notifications.
-const POWER_EVENTS: [GUID; 3] = [
+// The last one is the brightness of the plan in use.
+const POWER_EVENTS: [GUID; 4] = [
     GUID::from_u128(0x31f9f286_5084_42fe_b720_2b0264993763),
     GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548),
     GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1),
+    BRIGHTNESS,
 ];
+const BRIGHTNESS: GUID = GUID::from_u128(0xaded5e82_b909_4619_9949_f5d71dac0bcb);
+fn same_guid(a: &GUID, b: &GUID) -> bool {
+    (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
+}
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 thread_local! { static WINDOW_EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) }; }
 
@@ -71,7 +77,7 @@ pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     destroy_icon: bool,
-    notifications: [HPOWERNOTIFY; 3],
+    notifications: [HPOWERNOTIFY; 4],
     tip: String,
     monitor_notification: HCMNOTIFICATION,
     timer: Option<usize>,
@@ -437,6 +443,16 @@ unsafe extern "system" fn window_proc(
         crate::watch::EXITED => Some(Event::Exited(wparam as u32)),
         WM_POWERBROADCAST if wparam == PBT_APMSUSPEND as usize => Some(Event::Suspended),
         WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC as usize => Some(Event::Resumed),
+        WM_POWERBROADCAST
+            if wparam == PBT_POWERSETTINGCHANGE as usize
+                && lparam != 0
+                && same_guid(
+                    unsafe { &(*(lparam as *const POWERBROADCAST_SETTING)).PowerSetting },
+                    &BRIGHTNESS,
+                ) =>
+        {
+            Some(Event::Brightness)
+        }
         // Sample only on Windows notifications. Battery percentage and plan events may
         // arrive alongside the AC/DC event. The resident de-duplicates the source.
         WM_POWERBROADCAST

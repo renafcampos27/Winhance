@@ -366,6 +366,41 @@ fn profile_entries(scheme: Guid, prefs: &Preferences, force: bool) -> Result<Vec
     Ok(entries)
 }
 
+/// Windows sets the brightness but keeps one level for each plan, so a change of
+/// plan also moved the screen. This gives `to` the level of `from`, for charger
+/// and battery apart. Without a level to read there is nothing to share.
+fn share_brightness(io: &mut impl PowerIo, from: Guid, to: Guid) {
+    let id = |text: &str| text.parse::<Guid>().expect("a fixed identifier");
+    let subgroup = id("7516b95f-f776-4464-8c53-06167f40cc99");
+    let setting = id("aded5e82-b909-4619-9949-f5d71dac0bcb");
+    for ac in [true, false] {
+        let key = Key {
+            subgroup,
+            setting,
+            ac,
+        };
+        if let (Ok(level), Ok(old)) = (io.read(from, key), io.read(to, key))
+            && level <= 100
+            && level != old
+        {
+            let _ = io.write(to, key, level);
+        }
+    }
+}
+
+/// Gives every plan the brightness that is set in Windows now.
+pub fn same_brightness() {
+    let Ok(active) = active_scheme() else { return };
+    let mut plans = Vec::new();
+    visit_plans(|plan, _, _| {
+        plans.push(*plan);
+        true
+    });
+    for plan in plans.into_iter().filter(|plan| *plan != active) {
+        share_brightness(&mut WindowsPower, active, plan);
+    }
+}
+
 /// What kind of plan this is, as Windows sees it: 0 saves power, 1 is for
 /// performance and 2 is balanced. Copies with another name keep their kind.
 pub fn personality(plan: Guid) -> Option<u32> {
@@ -385,6 +420,8 @@ fn activate_checked(
     require_active(io, before)?;
     let result = (|| {
         if before != plan {
+            // Before the change, so the screen never flashes.
+            share_brightness(io, before, plan);
             io.activate(plan)
                 .map_err(|code| format!("Falha ao ativar o plano (Windows {code})."))?;
         }
@@ -687,5 +724,73 @@ mod tests {
         let mut profile = snapshot(10);
         profile.values[0].setting_id = "processor-max-state".into();
         assert!(validate(profile, scheme()).is_err());
+    }
+
+    /// One value per plan, as in Windows.
+    struct Plans {
+        active: Guid,
+        values: HashMap<(String, Key), u32>,
+        steps: Vec<String>,
+    }
+    impl PowerIo for Plans {
+        fn active(&self) -> Result<Guid, u32> {
+            Ok(self.active)
+        }
+        fn read(&self, plan: Guid, key: Key) -> Result<u32, u32> {
+            self.values.get(&(plan.to_string(), key)).copied().ok_or(2)
+        }
+        fn write(&mut self, plan: Guid, key: Key, value: u32) -> Result<(), u32> {
+            self.steps.push(format!("write {value}"));
+            self.values.insert((plan.to_string(), key), value);
+            Ok(())
+        }
+        fn activate(&mut self, plan: Guid) -> Result<(), u32> {
+            self.steps.push("activate".into());
+            self.active = plan;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_brightness_in_use_goes_along_to_the_next_plan_before_it_starts() {
+        let key = |ac| Key {
+            subgroup: "7516b95f-f776-4464-8c53-06167f40cc99".parse().unwrap(),
+            setting: "aded5e82-b909-4619-9949-f5d71dac0bcb".parse().unwrap(),
+            ac,
+        };
+        let (from, to) = (
+            "9aee83ba-3a57-4b4c-840a-e0267f1c4a86".parse().unwrap(),
+            "381b4222-f694-41f0-9685-ff5bb260df2e".parse().unwrap(),
+        );
+        let plans = |levels: [Option<u32>; 4]| Plans {
+            active: from,
+            values: [(from, true), (from, false), (to, true), (to, false)]
+                .into_iter()
+                .zip(levels)
+                .filter_map(|((plan, ac), level)| Some(((plan.to_string(), key(ac)), level?)))
+                .collect(),
+            steps: Vec::new(),
+        };
+        let change = |mut io: Plans| {
+            activate_checked(&mut io, from, to, &[], true, || Ok(())).unwrap();
+            assert_eq!(io.active, to);
+            let level = |plan, ac| io.read(plan, key(ac)).ok();
+            let end = [level(to, true), level(to, false)];
+            // The plan left behind is never written.
+            assert_eq!(level(from, true).is_some(), level(from, false).is_some());
+            (end, io.steps.join(", "))
+        };
+        // Charger and battery each keep their own level.
+        let (end, steps) = change(plans([Some(80), Some(35), Some(22), Some(22)]));
+        assert_eq!(end, [Some(80), Some(35)]);
+        assert_eq!(steps, "write 80, write 35, activate");
+        // The same level needs no writing.
+        let (_, steps) = change(plans([Some(50); 4]));
+        assert_eq!(steps, "activate");
+        // A PC without a screen of its own, or a level that makes no sense.
+        let (end, steps) = change(plans([None; 4]));
+        assert_eq!((end, steps.as_str()), ([None, None], "activate"));
+        let (end, _) = change(plans([Some(900), Some(900), Some(22), Some(22)]));
+        assert_eq!(end, [Some(22), Some(22)]);
     }
 }

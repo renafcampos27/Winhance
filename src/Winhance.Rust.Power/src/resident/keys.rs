@@ -4,12 +4,10 @@
 //! The filter looks at those keys only and never stores what is typed.
 use serde_json::{Map, Value, json};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::{
-    Com::*, IO::DeviceIoControl, LibraryLoader::GetModuleHandleW, Shutdown::LockWorkStation,
+    Com::*, LibraryLoader::GetModuleHandleW, Shutdown::LockWorkStation,
 };
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*,
@@ -26,8 +24,6 @@ const F12: usize = 11;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Project,
-    BrightnessDown,
-    BrightnessUp,
     Mute,
     VolumeDown,
     VolumeUp,
@@ -47,24 +43,12 @@ pub enum Action {
     Open(String),
 }
 /// Every action with a fixed meaning, in the order of the menu.
-pub const ACTIONS: [(Action, &str, &str, &str); 18] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 16] = [
     (
         Action::Project,
         "project",
         "Projetar o ecrã (Win+P)",
         "\u{E7F4}",
-    ),
-    (
-        Action::BrightnessDown,
-        "brightness-down",
-        "Baixar o brilho",
-        "\u{E706}",
-    ),
-    (
-        Action::BrightnessUp,
-        "brightness-up",
-        "Subir o brilho",
-        "\u{E706}",
     ),
     (Action::Mute, "mute", "Silenciar", "\u{E74F}"),
     (
@@ -155,10 +139,7 @@ impl Action {
     }
     /// Holding the key down goes on.
     fn repeats(&self) -> bool {
-        matches!(
-            self,
-            Self::BrightnessDown | Self::BrightnessUp | Self::VolumeDown | Self::VolumeUp
-        )
+        matches!(self, Self::VolumeDown | Self::VolumeUp)
     }
 }
 
@@ -198,8 +179,8 @@ impl Config {
         use Action::*;
         [
             Some(Project),
-            Some(BrightnessDown),
-            Some(BrightnessUp),
+            None,
+            None,
             None,
             Some(Mute),
             Some(VolumeDown),
@@ -465,84 +446,6 @@ fn press(keys: &[u16]) -> Result<(), String> {
     }
 }
 
-/// The next level that Windows offers, about ten steps away.
-fn next_level(levels: &[u8], now: u8, up: bool) -> Option<u8> {
-    let mut levels = levels.to_vec();
-    levels.sort_unstable();
-    if up {
-        let wanted = now.saturating_add(10);
-        let found = levels.iter().find(|level| **level >= wanted);
-        found.or(levels.last()).copied()
-    } else {
-        let wanted = now.saturating_sub(10);
-        let found = levels.iter().rev().find(|level| **level <= wanted);
-        found.or(levels.first()).copied()
-    }
-}
-struct Panel(HANDLE);
-impl Drop for Panel {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
-/// The built-in screen. Windows offers no such device for other screens.
-impl Panel {
-    const LEVELS: u32 = 0x230494;
-    const NOW: u32 = 0x230498;
-    const SET: u32 = 0x23049C;
-
-    fn open() -> Option<Self> {
-        let access = GENERIC_READ | GENERIC_WRITE;
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
-        let name = w!("\\\\.\\LCD");
-        let none = null_mut();
-        let handle = unsafe { CreateFileW(name, access, share, null(), OPEN_EXISTING, 0, none) };
-        (handle != INVALID_HANDLE_VALUE).then_some(Self(handle))
-    }
-    fn ask(&self, code: u32, input: &[u8]) -> Option<Vec<u8>> {
-        let mut answer = vec![0u8; 256];
-        let mut size = 0;
-        let done = unsafe {
-            DeviceIoControl(
-                self.0,
-                code,
-                input.as_ptr().cast(),
-                input.len() as u32,
-                answer.as_mut_ptr().cast(),
-                256,
-                &mut size,
-                null_mut(),
-            )
-        };
-        answer.truncate(size as usize);
-        (done != 0).then_some(answer)
-    }
-    /// Charger or battery, and the brightness in use.
-    fn now(&self) -> Option<(u8, u8)> {
-        match self.ask(Self::NOW, &[])?[..] {
-            [1, charger, _] => Some((1, charger)),
-            [source, _, battery] => Some((source, battery)),
-            _ => None,
-        }
-    }
-    fn set(&self, source: u8, level: u8) -> bool {
-        self.ask(Self::SET, &[source, level, level]).is_some()
-    }
-}
-fn brightness(up: bool) -> Result<(), String> {
-    // Two quick presses must not read the same starting point.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _guard = ONE.lock();
-    let change = || {
-        let panel = Panel::open()?;
-        let levels = panel.ask(Panel::LEVELS, &[])?;
-        let (source, now) = panel.now()?;
-        let next = next_level(&levels, now, up)?;
-        (next == now || panel.set(source, next)).then_some(())
-    };
-    change().ok_or("Este ecrã não deixa mudar o brilho a partir do Windows.".into())
-}
-
 fn open(target: &str, folder: Option<&str>) -> Result<(), String> {
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let file = wide(target);
@@ -615,8 +518,6 @@ pub fn perform(action: &Action) -> Result<(), String> {
         return press(keys);
     }
     match action {
-        Action::BrightnessDown => brightness(false),
-        Action::BrightnessUp => brightness(true),
         Action::LockPc => match unsafe { LockWorkStation() } {
             0 => Err("O Windows não permitiu bloquear o PC.".into()),
             _ => Ok(()),
@@ -639,6 +540,7 @@ pub fn perform(action: &Action) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     /// The filter has one state for the whole program.
     static ALONE: Mutex<()> = Mutex::new(());
 
@@ -671,17 +573,6 @@ mod tests {
             (index_of(5), index_of(FIRST_ID as usize + 12)),
             (None, None)
         );
-    }
-    #[test]
-    fn brightness_moves_in_steps_that_the_screen_offers() {
-        let all: Vec<u8> = (0..=100).collect();
-        assert_eq!(next_level(&all, 77, true), Some(87));
-        assert_eq!(next_level(&all, 95, true), Some(100));
-        assert_eq!(next_level(&all, 4, false), Some(0));
-        let few = [100, 0, 25, 50, 75];
-        assert_eq!(next_level(&few, 50, true), Some(75));
-        assert_eq!(next_level(&few, 50, false), Some(25));
-        assert_eq!(next_level(&[], 50, false), None);
     }
     #[test]
     fn the_filter_only_takes_f12_and_a_locked_windows_key() {
@@ -818,14 +709,18 @@ mod tests {
             println!("after: {}", front());
         }
     }
-    /// Sets the brightness that is already in use, so nothing changes.
+    /// Windows alone sets the brightness. A key that an earlier version gave it
+    /// goes back to what it normally does.
     #[test]
-    fn a_built_in_screen_accepts_its_own_brightness() {
-        let Some(panel) = Panel::open() else { return };
-        let Some((source, level)) = panel.now() else {
-            return;
-        };
-        assert!(panel.set(source, level));
-        assert_eq!(panel.now(), Some((source, level)));
+    fn no_action_touches_the_brightness() {
+        assert!(
+            ACTIONS
+                .iter()
+                .all(|row| !row.1.contains("bright") && !row.2.contains("brilho"))
+        );
+        let data = json!({ KEY: {"Keys": {"F2": "brightness-down", "F3": "brightness-up", "F5": "mute"}} });
+        let keys = Config::read(&data).keys;
+        assert_eq!((&keys[1], &keys[2]), (&None, &None));
+        assert_eq!(keys[4], Some(Action::Mute));
     }
 }

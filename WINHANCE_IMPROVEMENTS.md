@@ -656,3 +656,35 @@ Not verified: the plan key was not pressed again on this build; it was on 27.5, 
 Copies in Downloads
 - Winhance_Rust_Fase27.6.exe, SHA-256 487BD89C2D53D88EAD3F7811A23216DD64BEAEA8F4C7CE0D77964D119D0BEAFA
 - Instalar_Winhance_Rust_Fase27.6.exe, SHA-256 1DE4875894AFA8FC4B12B9C9B286418CCDDD7A186BF3A5AF48CB0D687C43369B
+
+### Rust stage 27.7 · The plan key no longer blinks the screen on the way · 28 December 2026
+
+Asked by the person: with the plan key the screen went black for a moment, from the icon menu it did not.
+
+- Cause: the key always goes through every plan, and one of them has another screen frequency saved (60 Hz, the others 144). Each change of frequency turns the screen black for a moment. The menu goes straight to the plan.
+- After the key, the frequency now waits until the plan has stayed for 3 seconds. Another press starts the wait again. A plan picked in the menu is applied at once, as before, and so are automatic changes.
+
+Checked with the real key, reading each message and pressing again 1.2 seconds later through the three plans: 27.6 changed the frequency twice (144, 60, 144), 27.7 not once. Staying in the saving plan still brings 60 Hz, and leaving it brings 144 back. Between two plans of 144 Hz the menu changes nothing. 179 Rust test runs passed (8, 49 and 122). Click checks 11 of 11, menu 10 of 10, window 27 of 27, isolated installer 14 of 14.
+
+Seen: confirming the saving plan sometimes takes about 5 seconds instead of 1 to 2, in 27.6 as well. Not looked into.
+
+Not verified: whether the eye still sees anything, only the frequency was measured. Stage 27.7 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.7.exe, SHA-256 06EE408AB9E963BAEE164599005137C26FC805351930ECDF4AB826DFE445059A
+- Instalar_Winhance_Rust_Fase27.7.exe, SHA-256 72996516BD9BE9F94E3028441AB9A898E7D1DC0FC9339B84816C609CE591D321
+
+### Rust stage 27.8 · One brightness, set in Windows · 28 December 2026
+
+27.6 misread the person. "Windows sets the brightness" meant: the same brightness in every plan, whatever is set in Windows, and nothing about brightness in the app.
+
+- When the brightness changes in Windows, the app gives that level to every plan (charger and battery apart). It also does so when it starts. So the plans agree before any change, also when the plan is changed outside the app. A change of plan by the app copies the level once more just before, for when the icon is not running.
+- The key actions "Baixar o brilho" and "Subir o brilho" are gone, and so is the code that talked to the screen. A key that had one goes back to its normal use. The laptop layout leaves F2 and F3 alone.
+
+Checked on the final program: started with 34, 99 and 100 in the three plans, all at 34 after opening; 62, 25 and 80 set in Windows reached every plan; three changes of plan outside the app and three with the real key kept the level; 30 more changes at 47 ended at exactly 47. 181 Rust test runs passed (8, 50 and 123). Click checks 11 of 11, menu 10 of 10, isolated installer 14 of 14, window 27 of 27 in three of four runs (one run found one list border cut; not explained, not seen again).
+
+Not verified: battery power, and an external screen, whose own brightness Windows does not control. While the icon is closed, a plan changed outside the app keeps its own level. Stage 27.8 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.8.exe, SHA-256 82AB85BBA2C0C09423320D8ADA2C090D7A517755F037C5CDB500DA1C09392786
+- Instalar_Winhance_Rust_Fase27.8.exe, SHA-256 C4BFDB4BB5AA44A8981E0C6F13F4C32C0323DD2F0CFB50D2034F55AD328389A4
