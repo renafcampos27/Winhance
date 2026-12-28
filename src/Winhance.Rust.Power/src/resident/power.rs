@@ -366,6 +366,14 @@ fn profile_entries(scheme: Guid, prefs: &Preferences, force: bool) -> Result<Vec
     Ok(entries)
 }
 
+/// What kind of plan this is, as Windows sees it: 0 saves power, 1 is for
+/// performance and 2 is balanced. Copies with another name keep their kind.
+pub fn personality(plan: Guid) -> Option<u32> {
+    let subgroup = "fea3413e-7e05-4911-9a71-700331f1c294".parse().ok()?;
+    let setting = "245d8541-3943-4422-b025-13a784f679b7".parse().ok()?;
+    winhance_power::values::read(plan, subgroup, setting, true).ok()
+}
+
 fn activate_checked(
     io: &mut impl PowerIo,
     before: Guid,

@@ -608,3 +608,51 @@ Not verified: the group titles on the real screen (off-screen pictures only), an
 Copies in Downloads
 - Winhance_Rust_Fase27.3.exe, SHA-256 9950287A75EA75B32A805F012FC2B22320CA6F0374D41990800A2D21E96D94C7
 - Instalar_Winhance_Rust_Fase27.3.exe, SHA-256 335AA79D888C1E4CDB286582979B681ACF3171F64A398BC6EABA04722459A303
+
+### Rust stage 27.4 · The plan key answers at once · 28 December 2026
+
+Reported by the person: the message with the plan in use took very long after pressing the key.
+
+- Cause, measured on 27.3 with three presses 3 seconds apart: the plan itself changed in 0.35 to 0.9 seconds, but the message was a Windows notification. Those wait in a queue, and the ones for the second and third press came about 10 seconds after their press.
+- The app now draws its own small message (`resident/flyout.rs`), low in the middle of the screen in use. It names the plan with the press, says when Windows confirms it and leaves 2 seconds later. It never takes the focus or the mouse, follows light, dark and high contrast, and is also used for the key that blocks the Windows key. Errors are still Windows notifications.
+- During a run of presses the plans are not asked again. Windows held that question, and the message, for up to a second while it changed the plan.
+- The screen frequency is adjusted for the last plan of a run only, not for each plan on the way. Six quick presses now end in 1.7 to 2.3 seconds, before 4.3 to 5.6.
+
+Checked on the final program with the real key: 15 presses 0.4 and 3 seconds apart, words changed within 1 to 86 ms; new words on the real screen within 73 to 167 ms (6 presses). Six presses 0.12 seconds apart: some names are skipped while Windows changes the plan, the last one is right. The plan always returned to the first one after full turns. 175 Rust test runs passed (8, 47 and 120); the new test of the named plan was seen to fail with a wrong rule. Click checks 11 of 11, menu 10 of 10, window 27 of 27, isolated installer 14 of 14.
+
+Not verified: the dark message on the real screen (drawn in a test only), high contrast, the message over a full-screen game, the failure message, and the message of the Windows key with the real key. Stage 27.4 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.4.exe, SHA-256 F8D23C666D5BB8B22C2C5A6573CB2136EFC54A61D1FCE0F2320AC2EB4E8B114A
+- Instalar_Winhance_Rust_Fase27.4.exe, SHA-256 D2C311C3121F5FC6AD47363FD30409C6CADE1E43E3AE6B3B8F721B5905546AE4
+
+### Rust stage 27.5 · Messages with a symbol, one brightness for every plan · 28 December 2026
+
+Asked by the person: nicer messages, not overdone, with a large symbol for each plan, and the same brightness in the three plans.
+
+- The message is larger and has a colour emoji on a soft tile: ⚡ for performance, ⚖️ for balanced, 🔋 for saving power, 🔒 and 🔓 for the Windows key. The symbol follows the kind Windows gives the plan, not its name, so renamed copies get the right one. The emoji comes from the Windows font (`resident/emoji.rs`, Direct2D in software); no picture is in this repository. Its memory is given back when the message leaves.
+- Windows keeps one brightness per plan. Here Equilibrado had 22 and the others 100, so the screen jumped. The app now writes the level of the plan in use to the next one just before the change, for charger and battery apart. A brightness saved for the plan itself in the app wins.
+
+Checked on the final program with the real key: full turns at 45 and at 100 kept the level in every plan; stage 27.3 went from 100 to 22 in the same test. After 30 changes in a row at 45 and at 37 the level was exact. The driver itself reads one point lower for a moment, also in 27.3. 179 Rust test runs passed (8, 49 and 122). Click checks 11 of 11, menu 10 of 10, window 27 of 27, isolated installer 14 of 14.
+
+Found and fixed on the way: after showing a symbol the program ended with error 0xC000000D. It now ends with 0 when closed idle, after a message and during one.
+
+Seen and not explained: in one round three presses in a row never reached the app (no change, no entry in the history). Over 100 later presses did.
+
+Not verified: a plan changed outside the app (Windows settings), which still brings the brightness of that plan; battery power; the dark message on the real screen; high contrast; a full-screen game. A press right while Windows is changing something can take up to about 0.3 seconds to be answered. Stage 27.5 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.5.exe, SHA-256 267611B71DB9B0185B1CF8C11AE233EF1C01B9531B38091CEE44D50E44BB70E3
+- Instalar_Winhance_Rust_Fase27.5.exe, SHA-256 428ECE2A5958E30579BEAF37D4F0B84C2C5D13C14E57A972080E068C54211571
+
+### Rust stage 27.6 · The brightness belongs to Windows · 28 December 2026
+
+Decided by the person after 27.5: Windows sets the brightness, so the app no longer copies it from one plan to the next. Windows keeps one level per plan, as before 27.5. The messages with symbols stay, and so do the two key actions that lower and raise the brightness, which nobody asked to remove.
+
+Checked: the only difference left in `resident/power.rs` against 27.4 is the read-only question about the kind of a plan. 177 Rust test runs passed (8, 48 and 121). Click checks 11 of 11, menu 10 of 10, window 27 of 27, isolated installer 14 of 14.
+
+Not verified: the plan key was not pressed again on this build; it was on 27.5, and only the brightness copy was taken out since. Stage 27.6 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.6.exe, SHA-256 487BD89C2D53D88EAD3F7811A23216DD64BEAEA8F4C7CE0D77964D119D0BEAFA
+- Instalar_Winhance_Rust_Fase27.6.exe, SHA-256 1DE4875894AFA8FC4B12B9C9B286418CCDDD7A186BF3A5AF48CB0D687C43369B

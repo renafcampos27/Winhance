@@ -209,9 +209,6 @@ impl Tray {
     pub fn notify(&self, title: &str, message: &str) {
         self.balloon(title, message, NIIF_ERROR);
     }
-    pub fn inform(&self, title: &str, message: &str) {
-        self.balloon(title, message, NIIF_INFO | NIIF_NOSOUND);
-    }
     fn balloon(&self, title: &str, message: &str, kind: u32) {
         let mut data = self.icon_data();
         data.uFlags = NIF_INFO;

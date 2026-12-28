@@ -1,9 +1,12 @@
 #[path = "cpu_guard.rs"]
 mod cpu_guard;
+#[path = "flyout.rs"]
+mod flyout;
 #[path = "tray.rs"]
 pub(crate) mod tray;
 use crate::automation::{Config, Engine, Inputs, Move};
 use crate::{display, history, keys, power, preferences, watch::Watch};
+use flyout::Symbol;
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 fn notify_editor(message: u32) {
     unsafe {
@@ -18,6 +21,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::Sender;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -172,6 +176,12 @@ struct Resident {
     keys_attempts: u8,
     /// Count deliberate presses until the in-flight selection has finished.
     pending_steps: usize,
+    /// The plan the key presses are heading to, until Windows settles it.
+    key_goal: Option<String>,
+    /// The plans of this run of presses. Asking Windows again while it changes
+    /// the plan can hold this thread, and the message, for almost a second.
+    key_list: Vec<(tray::Plan, Symbol)>,
+    flyout: flyout::Flyout,
     guard: cpu_guard::Guard,
     ac_line: Option<bool>,
     tray: tray::Tray,
@@ -221,6 +231,36 @@ fn power_source() -> (Option<bool>, Option<u8>) {
 }
 
 const KEY_SELECTION: &str = "escolhido com uma tecla";
+
+/// The kind of a plan does not change, so Windows is asked once for each.
+fn symbol(plan: &str) -> Symbol {
+    static KNOWN: Mutex<Vec<(String, Symbol)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, symbol)) = known.iter().find(|(id, _)| id.eq_ignore_ascii_case(plan)) {
+        return *symbol;
+    }
+    let kind = plan.parse().ok().and_then(power::personality);
+    let symbol = Symbol::of_plan(kind);
+    if kind.is_some() {
+        known.push((plan.to_owned(), symbol));
+    }
+    symbol
+}
+
+/// Where the next press starts from: the plan earlier presses are still
+/// heading to, or the active one.
+fn heading<'a>(
+    plans: impl IntoIterator<Item = &'a tray::Plan, IntoIter: Clone>,
+    goal: Option<&str>,
+) -> Option<usize> {
+    let plans = plans.into_iter();
+    goal.and_then(|goal| {
+        plans
+            .clone()
+            .position(|plan| plan.guid.eq_ignore_ascii_case(goal))
+    })
+    .or_else(|| plans.clone().position(|plan| plan.active))
+}
 
 fn source_changed(previous: &mut Option<bool>, current: Option<bool>) -> bool {
     let Some(next) = current else { return false };
@@ -335,17 +375,21 @@ impl Resident {
         match self.keys.action(index) {
             None | Some(keys::Action::Nothing) => {}
             Some(keys::Action::WindowsKey) => match self.keys.toggle_windows_key() {
-                Ok(true) => self.tray.inform(
+                Ok(true) => self.flyout.say(
+                    Symbol::Locked,
                     "Tecla Windows bloqueada",
                     "Prima a mesma tecla para a desbloquear.",
+                    false,
                 ),
-                Ok(false) => self.tray.inform(
+                Ok(false) => self.flyout.say(
+                    Symbol::Unlocked,
                     "Tecla Windows desbloqueada",
                     "Volta a funcionar como sempre.",
+                    false,
                 ),
                 Err(error) => self.tray.notify("Winhance · Teclas", &error),
             },
-            Some(keys::Action::NextPlan) => self.next_plan(1),
+            Some(keys::Action::NextPlan) => self.plan_key(),
             Some(action) => {
                 let sender = self.sender.clone();
                 let hwnd = self.tray.window_id();
@@ -358,15 +402,60 @@ impl Resident {
         }
     }
 
+    /// The plans of the icon menu that a key goes through.
+    fn key_plans(&self) -> Vec<tray::Plan> {
+        let prefs = Preferences::read(&self.settings).unwrap_or_default();
+        let mut plans = prefs.slots(true);
+        plans.retain(|plan| plan.installed);
+        plans
+    }
+
+    /// Names the plan with the press. The change itself takes longer, and
+    /// several presses in a row are answered one by one.
+    fn plan_key(&mut self) {
+        if self.key_goal.is_none() {
+            let plans = self.key_plans().into_iter();
+            self.key_list = plans
+                .map(|p| (symbol(&p.guid), p))
+                .map(|(s, p)| (p, s))
+                .collect();
+        }
+        let plans = &self.key_list;
+        let from = heading(plans.iter().map(|(plan, _)| plan), self.key_goal.as_deref());
+        if let Some(next) = cycle_target(plans.len(), from, 1) {
+            let (plan, symbol) = &plans[next];
+            self.flyout
+                .say(*symbol, &plan.label, "A mudar o plano de energia…", true);
+            self.key_goal = Some(plan.guid.clone());
+        }
+        self.next_plan(1);
+    }
+
+    /// Replaces the waiting message with the plan Windows reports.
+    fn settle_key(&mut self, failed: bool) {
+        if self.key_goal.take().is_none() {
+            return;
+        }
+        let Some(plan) = active_scheme().ok() else {
+            return self.flyout.hide();
+        };
+        let symbol = symbol(&plan.to_string());
+        let state = if failed {
+            "Não foi possível mudar de plano"
+        } else {
+            "Plano de energia ativo"
+        };
+        self.flyout
+            .say(symbol, &history::plan_name(plan), state, false);
+    }
+
     /// Goes through the plans of the icon menu.
     fn next_plan(&mut self, steps: usize) {
         if self.busy {
             self.pending_steps = self.pending_steps.saturating_add(steps);
             return;
         }
-        let prefs = Preferences::read(&self.settings).unwrap_or_default();
-        let mut plans = prefs.slots(true);
-        plans.retain(|plan| plan.installed);
+        let plans = self.key_plans();
         let now = plans.iter().position(|plan| plan.active);
         if let Some(next) = cycle_target(plans.len(), now, steps) {
             self.start_operation(Work::Select(plans[next].guid.clone(), KEY_SELECTION));
@@ -642,7 +731,8 @@ impl Resident {
             }
             self.consume_cpu_change();
         }
-        if keep && update_tip {
+        // During a run of presses the last change brings the text of the icon.
+        if keep && update_tip && self.key_goal.is_none() {
             self.update_tip();
         }
         keep
@@ -843,15 +933,16 @@ impl Resident {
                             self.tray.notify("Winhance · Energia", error);
                         } else if current.as_deref() == Some(&plan) {
                             self.schedule_cpu(current.clone(), false, 6000);
-                            if cause == KEY_SELECTION && self.pending_steps == 0 {
-                                let label = plan
-                                    .parse()
-                                    .map_or_else(|_| plan.clone(), history::plan_name);
-                                self.tray.inform("Plano de energia", &label);
-                            }
+                        }
+                        if cause == KEY_SELECTION && self.pending_steps == 0 {
+                            self.settle_key(result.is_err());
                         }
                         self.cycle.observe(current);
-                        self.refresh();
+                        // Waiting presses go on to another plan. The screen follows
+                        // the last one only: each adjustment can take seconds.
+                        if self.pending_steps == 0 {
+                            self.refresh();
+                        }
                     }
                     Work::Refresh(plan) => {
                         if self.cycle.observe(Self::current()) {
@@ -872,6 +963,11 @@ impl Resident {
                 if !self.busy && self.exit_action.is_none() && self.pending_steps > 0 {
                     let steps = std::mem::take(&mut self.pending_steps);
                     self.next_plan(steps);
+                    // A full turn ends on the plan already active and starts nothing.
+                    if !self.busy {
+                        self.settle_key(false);
+                        self.refresh();
+                    }
                 }
                 if self.automation.due && !self.busy {
                     self.evaluate();
@@ -997,6 +1093,9 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
         keys: keys::Keys::new(hwnd),
         keys_attempts: 0,
         pending_steps: 0,
+        key_goal: None,
+        key_list: Vec::new(),
+        flyout: flyout::Flyout::new(),
         guard: cpu_guard::Guard::default(),
         ac_line: power_source().0,
         cycle: Cycle::default(),
@@ -1120,6 +1219,9 @@ mod tests {
             keys: keys::Keys::new(0),
             keys_attempts: 0,
             pending_steps: 0,
+            key_goal: None,
+            key_list: Vec::new(),
+            flyout: flyout::Flyout::new(),
             guard: cpu_guard::Guard::default(),
             ac_line: power_source().0,
             automation: Automation::default(),
@@ -1242,4 +1344,51 @@ fn cycle_bursts_match_sequential_presses() {
             }
         }
     }
+}
+
+/// The message names a plan with each press, before any change is confirmed.
+/// It must name the plan that the presses, applied as they are, end on.
+#[test]
+fn the_plan_named_with_each_press_is_the_plan_the_presses_end_on() {
+    for count in 2..=5 {
+        for start in 0..count {
+            for presses in 1..=12 {
+                let mut plans: Vec<tray::Plan> = (0..count)
+                    .map(|i| tray::Plan {
+                        guid: format!("PLAN-{i}"),
+                        label: String::new(),
+                        active: i == start,
+                        installed: true,
+                    })
+                    .collect();
+                // The first press starts a change. The others arrive while it runs.
+                let first = cycle_target(count, Some(start), 1).unwrap();
+                let mut goal: Option<String> = None;
+                for _ in 0..presses {
+                    let from = heading(&plans, goal.as_deref());
+                    let next = cycle_target(count, from, 1).unwrap();
+                    // Lower case, as Windows reports a plan.
+                    goal = Some(plans[next].guid.to_lowercase());
+                }
+                // The change ends, then the waiting presses run in one go.
+                plans[start].active = false;
+                plans[first].active = true;
+                let end = cycle_target(count, Some(first), presses - 1).unwrap_or(first);
+                assert_eq!(
+                    goal.as_deref(),
+                    Some(plans[end].guid.to_lowercase().as_str()),
+                    "{count} plans, from {start}, {presses} presses"
+                );
+            }
+        }
+    }
+    // With no plan heading anywhere, a press starts from the active plan.
+    let plans = [false, true].map(|active| tray::Plan {
+        guid: String::new(),
+        label: String::new(),
+        active,
+        installed: true,
+    });
+    assert_eq!(heading(&plans, None), Some(1));
+    assert_eq!(heading(&plans, Some("a plan that was removed")), Some(1));
 }
