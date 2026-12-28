@@ -83,24 +83,33 @@ impl Preferences {
             .find_map(|(id, entry)| (id.parse::<Guid>() == Ok(plan)).then_some(entry))
     }
 
-    pub fn remember(path: &Path, plan: Guid) -> io::Result<()> {
-        // The resident hands ownership back before WinUI reopens, so the two
-        // preference writers cannot run together during a plan change.
-        let mut fresh = Self::read(path)?;
-        if !fresh.assigned(plan) {
+    pub fn remember(&self, path: &Path, plan: Guid, active: impl Fn() -> bool) -> io::Result<()> {
+        if !self.assigned(plan) || self.using_backup() {
             return Err(io::Error::other(
-                "The plan shortcut was changed during activation.",
+                "Confirme os atalhos e as preferências de energia.",
             ));
         }
-        if fresh.data["LastSelectedPowerPlanGuid"]
+        let unchanged =
+            || Self::read(path).is_ok_and(|p| !p.using_backup() && p.data == self.data) && active();
+        if self.data["LastSelectedPowerPlanGuid"]
             .as_str()
-            .and_then(|value| value.parse().ok())
+            .and_then(|v| v.parse().ok())
             == Some(plan)
         {
-            return Ok(());
+            return if unchanged() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "O plano ou as preferências mudaram entretanto.",
+                ))
+            };
         }
+        let mut fresh = Self {
+            data: self.data.clone(),
+            recovered: false,
+        };
         fresh.data["LastSelectedPowerPlanGuid"] = Value::String(plan.to_string());
-        fresh.write(path)
+        fresh.write_checked(path, unchanged)
     }
 
     pub fn portuguese(&self) -> bool {
@@ -111,6 +120,7 @@ impl Preferences {
             })
     }
 
+    #[cfg(test)]
     fn write(&self, path: &Path) -> io::Result<()> {
         self.write_checked(path, || true)
     }
@@ -192,7 +202,10 @@ mod tests {
             r#"{{"TrayPowerPlanGuids":["{plan}"],"OtherSettings":{{"number":123456789012345678901234.56789}}}}"#
         );
         fs::write(&path, &old_json).unwrap();
-        Preferences::remember(&path, plan.parse().unwrap()).unwrap();
+        Preferences::read(&path)
+            .unwrap()
+            .remember(&path, plan.parse().unwrap(), || true)
+            .unwrap();
 
         let updated = Preferences::read(&path).unwrap().data;
         assert_eq!(updated["LastSelectedPowerPlanGuid"], plan);
@@ -208,12 +221,33 @@ mod tests {
     }
 
     #[test]
+    fn refuses_to_replace_another_edit_or_remember_a_stale_plan() {
+        let root = fixture();
+        let path = root.join("UserPreferences.json");
+        let plan: Guid = "381b4222-f694-41f0-9685-ff5bb260df2e".parse().unwrap();
+        let first = serde_json::json!({"TrayPowerPlanGuids":[plan.to_string()]}).to_string();
+        fs::write(&path, &first).unwrap();
+        let prefs = Preferences::read(&path).unwrap();
+        assert!(prefs.remember(&path, plan, || false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        let newer = r#"{"OtherSettings":123}"#;
+        fs::write(&path, newer).unwrap();
+        assert!(prefs.remember(&path, plan, || true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn refuses_to_overwrite_unrecoverable_preferences() {
         let root = fixture();
         let path = root.join("UserPreferences.json");
         fs::write(&path, "{broken").unwrap();
         let plan = "381b4222-f694-41f0-9685-ff5bb260df2e".parse().unwrap();
-        assert!(Preferences::remember(&path, plan).is_err());
+        assert!(
+            Preferences::read(&path)
+                .and_then(|p| p.remember(&path, plan, || true))
+                .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();

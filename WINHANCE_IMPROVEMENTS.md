@@ -441,3 +441,170 @@ Not verified: any change to real Windows options from this page, changes to prot
 Copies in Downloads
 - Winhance_Rust_Fase24.exe, SHA-256 530D9CDC7F4FBBA96AFFCC7DD695AB0E577DEACE0CD382375FAC02E84407BA1A
 - Instalar_Winhance_Rust_Fase24.exe, SHA-256 D61063761625C148A8452981B4637A40C7E2476C89116EFA8342D6C0C3AF31DF
+
+### Rust stage 25 · Function keys · 26 December 2026
+
+A new page, Teclas, lets the person choose what F1 to F12 do: 18 fixed actions, any .exe file, or the original key. One button sets a laptop layout and another one restores every key. The choices are saved in the preferences as FunctionKeysV1.
+
+src/resident/keys.rs runs in the tray process, so the keys work with the window closed. F1 to F11 are ordinary Windows hotkeys. Combinations with Ctrl, Alt, Shift or Windows keep their meaning. Windows reserves F12, so that key and the locked Windows key use a keyboard filter. The filter is installed only while one of them needs it, looks at those keys only and stores nothing. A key that another program already uses is reported and left alone.
+
+Brightness uses the display driver of the built-in screen. Other screens are not changed.
+
+Checked: 142 Rust test runs passed (9, 39 and 94). They cover saving, taking and returning a real key, a refused key, the decisions of the filter, and a sent key that arrives as a hotkey. The built-in screen accepted its current brightness, so nothing changed. The click, page, reuse, installer and refusal checks passed on 23 pages and tabs. The click test now activates its window before each press, as Windows does. Without that, a click was lost when another program had come to the front.
+
+Not verified: pressing the real keys, each action, F12 and the Windows key lock with a physical keyboard, the touchpad switch, and keys that a laptop handles by itself. F12 does not reach the filter while a program with administrator rights is in front.
+
+Copies in Downloads
+- Winhance_Rust_Fase25.exe, SHA-256 1531106E4CD3D660792F8E885E6F45D63CD6640A87B6A2838090240B0D332448
+- Instalar_Winhance_Rust_Fase25.exe, SHA-256 2E15AC69ED5E6DBD4A5BFC3AC138C9F15E9496EBA4857FF5C8EA22BA3D88A329
+
+### Rust stage 25.1 · More reliable function keys · 26 December 2026
+
+On the test laptop, F4 was set to the next plan and F10 to Claude. A log of function keys showed that both keys reach Windows. The first two of four F4 presses did nothing. The later ones changed the plan in the right order. The cause of the two lost presses was not proven, because nothing recorded them.
+
+- A key that another program has for a moment is asked for again after 1.5 seconds, and later every 30 seconds. Before, it stayed lost until the choice changed.
+- A key press for the next plan waits while Winhance is busy. Before, it was ignored.
+- Preferences that cannot be read at the start are read again.
+- Claude: an open window is now brought to the front by Winhance itself. Before, the request was accepted but the window stayed behind.
+- Windows sometimes has no answer for the active plan for a moment. This left a page empty in 1 of 75 test runs. The question is now repeated for up to 150 ms.
+- The page shows the last key that arrived. The energy history says when a key chose the plan.
+
+Checked: 144 Rust test runs passed (9, 40 and 95). The window tests ran 70 times in a row without a failure. The click, page, reuse, installer and refusal checks passed.
+
+Not verified: the new version with the physical keys, and Claude coming to the front.
+
+Copies in Downloads
+- Winhance_Rust_Fase25.1.exe, SHA-256 BB53942028191D7BF793E02330294CF3C9F44B028E6DDA058C938EF1E951B748
+- Instalar_Winhance_Rust_Fase25.1.exe, SHA-256 89B3B8123A4C8F307EEA16C7E46CE01215437B5EE40D01AF16598AAF9E407053
+
+### Rust stage 26 · Power checks, reliable saves and portable profiles · 27 December 2026
+
+- A charger or battery transition schedules a delayed CPU check for the current plan. A correction gets one follow-up check. No recurring display checks were introduced.
+- The tray and main window verify plan changes through the same code. A failed preference save triggers rollback. A burst of F4 events during a busy operation now selects the expected final plan.
+- **Definições → Cópia para outro PC** can include the three shortcuts, function keys and automation. Confirm the plan mapping on import. Imported keys and automation remain off until reviewed. Legacy energy backups still import.
+- The lock-screen tips option restores its two registry values on failure and reports a conflict. The window warns when both preferences and backup cannot be read.
+
+[Verification and limits](artifacts/stage26/VERIFICATION.md) · [SHA-256](artifacts/stage26/SHA256.txt)
+
+149 selected Rust test executions, eight simulation scenarios and 72 repeats, 23 off-screen views and 14 isolated installer checks passed. Real power-source changes, a physical keyboard, reboot and a second PC remain unverified. Phase 25 was left installed for the local comparison.
+
+Copies in Downloads
+- Instalar_Winhance_Rust_Fase26.exe, SHA-256 3C3449548E3F5585C74E7B517CAF933736A29E5F955DBAF1C5667FCECBA139B4
+- Winhance_Rust_Fase26.exe, SHA-256 95ACA5C48125B86C0DC79A2CA797FECA60F3F87AC8BACA0B135C84B04C7EF109
+- Winhance_Rust_Fase26_Source.zip, SHA-256 746C3AF082152FCBDF13DE24E6B7AF599E93705C10C859441BBD6D394A7CC15E
+
+### Rust stage 26.1 · Design, wording and interaction review · 27 December 2026
+
+Every page was photographed off screen in four ways (dark, light, the smallest window and a wide one, 584 pictures with the position of every control) and read for faults. Each fault was then reproduced with a check before it was fixed.
+
+Faults that were confirmed and fixed
+- Lists lost their right border on screens scaled to 125%. Half of the lists on the power page were affected (6 of 12 checked). A size of 237 pixels became 190 units and then 238 pixels, one more than the control has.
+- The scroll bar of Windows drew a dark band through the rounded surface on every long page. The page now draws its own slim thumb. It can be dragged, a press above or below it moves one page, and it gets wider while it is held. The scroll bar of Windows still exists outside the visible part, so other programs find the position as before.
+- The window icon had one 256 pixel picture, which Windows shrank badly for the title bar. The icon now has eight sizes.
+- 15 of 863 list values were cut with "…", for example "Eficiente agressivo no garantido". Lists now grow with their value up to a limit. Four very long values still do not fit and show all of their text in a hint.
+- Picture buttons (star, arrow, "…", close) had no visible explanation. They now show a hint, and so does any list or button whose text is cut.
+- In the smallest window the title "Aplicações e funcionalidades" was cut and the navigation pictures touched the labels above them.
+- Buttons below each other had different widths (Definições, Aplicações). The labels (pills) were sized by counting letters and are now measured.
+- A message at the bottom that did not fit lost its end. It now takes two smaller lines.
+- 310 texts: Brazilian words ("Exibe", "Padrão", "Compartilhar", "Controle se"), "400ms" without a space, and titles that mixed two styles of capital letters. `extras/polish_rust_texts.py` applies this after the lists are exported, and a test fails if it is forgotten.
+- Cards stay under the title in wide windows instead of moving to the middle, and may be 1200 units wide.
+- New keys: Ctrl+F goes to the search box, Ctrl+Home and Ctrl+End to the top and the end of the page. An empty search result says that Esc clears it.
+
+A fault that the fixes caused and the checks caught
+- The wider lists left the card in the smallest window on five power settings. They now give up width there. A unit test covers it.
+- Hints first cost half as much processor time again on every resize (about 25 ms against 15 ms), because Windows listened to every message of every button. The window now tells the hint window only about pointer moves, and the cost is back to what it was.
+
+False alarms
+- Speed and memory: start, page change, resize, repaint and scroll were measured before any change and were already fast (115 ms to start, 6 to 10 ms per resize, 6 to 7 MB of private memory on a quiet PC). Nothing was changed for speed.
+- "A verificar..." looked like three full stops. The text already uses the single character "…".
+- The dark square behind the rocket in the light title bar belongs to the original artwork, which has no transparent parts. It was left as it is.
+
+Not changed
+- The words "digitação" and "configuração", the repeated "Desconhecido" label on scheduled tasks, and the names of the screens ("Generic PnP Monitor · 1").
+
+Checked: 163 Rust test runs passed (9, 44 and 110, with 5 new tests; two of them were seen to fail without their fix). 27 window checks, 11 click checks, 79 revisited pages with no difference, 584 pictures with no control outside its card or over another one, 14 isolated installer checks. No folder name of this PC is in the program.
+
+Not verified: a hint opening under the real pointer and its colours, the thumb getting wider when the pointer is only over it, and dragging with a real mouse. These need the pointer, which was not moved because the PC was in use. Scales other than 125% were checked by calculation only. Changing real options, the tray and the function keys were not part of this stage. The timing comparison was made while a game was running, so it compares processor time and not seconds.
+
+Copies in Downloads
+- Winhance_Rust_Fase26.1.exe, SHA-256 C8A1D9EBA7A44B114FA1F745B936ACD9CF61E51F4CDB6E86E0FA10A856DE8605
+- Instalar_Winhance_Rust_Fase26.1.exe, SHA-256 CF33C3CB3442407D87C832FA0FB6CA40493C8FD24C81B60FBE1B7024014B8847
+
+### Rust stage 27 · Active plan CPU minimum and core parking · 28 December 2026
+
+Windows reported 5% against a saved 0% for the CPU minimum in Equilibrado and Poupança de energia. Core parking in the latter was 100% against 0%. Each difference affected AC and battery. The source of the changes is unknown.
+
+- With **Manter os valores guardados** enabled, the native tray monitors the two minimum settings of the active plan using Windows notifications. It coalesces changes, verifies the active GUID, reloads the saved targets and checks the result after four seconds. It pauses on failed confirmation or continuing drift after two corrections in a minute. No new display checks or periodic CPU reads were added.
+- Plan activation can recover from two verified resets of a saved zero. If the third verification still fails, the transaction attempts to restore the prior plan. Plan and processor views show saved and Windows values separately.
+- Restore the static runtime requested by the Rust project when applying path remapping. The extracted ZIP produced the same program code and resources. The build script skips six machine-interactive test names by default.
+
+Before packaging, the selected 160 Rust test executions passed twice. The 29 isolated scenarios and 37 repeats covered real Windows notifications and timers with simulated power operations. The exact release passed 23 off-screen UI checks. All 14 isolated setup checks passed before the final build. [Detailed evidence and limits](artifacts/stage27/VERIFICATION.md).
+
+The release was generated without installation. The existing preferences, startup entry, installed executable, backup and 222 measured power settings were unchanged. A real reboot and external overwrites on this laptop still need device confirmation.
+
+Copies in Downloads
+- Instalar_Winhance_Rust_Fase27.exe, SHA-256 9B5DC38B90D0F1D872CA01864290BD7643654D8BB9324B2377E974255E0B0801
+- Winhance_Rust_Fase27.exe, SHA-256 CC27E7CC69C7BB6FD9E954C8A2951EE117C3BC55CF545ED4BB061863E6CBC08A
+- Winhance_Rust_Fase27_Source.zip, SHA-256 B573B4CD677842A4F4BEFBA9973D176FD4F1767D1E8EEC3F4961C850DAC973C0
+
+### Rust stage 27.1 · Every screen scale checked, three additions and two faults fixed · 28 December 2026
+
+What is new
+- **Mostrar** on Privacidade, Sistema and Personalizar: all options, only those away from the recommendation, or only those changed from what Windows starts with. A narrow window shows the choice as a picture button. Another page starts with all options again.
+- The window opens with the size and place it had when it was closed, also maximised. A screen that is gone or a damaged entry gives the usual centred window. The entry is in the registry key that the installer already removes.
+- Keys: Ctrl+Tab and Ctrl+Shift+Tab go through the sections of a page, Ctrl+comma opens Definições, F1 lists every key. The list is also in the Mais menu.
+
+Faults found by the new checks and fixed
+- The least height of the window was 640 units on every screen. On 1080 lines scaled to 175%, or 768 lines at 125%, that is taller than the screen, so the lower part could not be reached. The least size now never exceeds the screen and the navigation closes up further.
+- Page Down followed by Page Up left the page one pixel lower at 150%, and small steps did the same at 125%. Halves were rounded one way only. Up and down now cover the same distance.
+
+What was checked, and how
+- The window can now be drawn off screen at another scale (`--dpi=`, checks only). 940 screens with the place of every control at 100, 125, 150 and 175%, in the smallest window and in the light theme: no control outside its card or over another one. 27 window checks pass at each of the four scales.
+- 32 checks of what is new pass at each of the four scales. They press every key that the F1 list promises.
+- With the real pointer, while the PC was idle: a hint opens over a picture button, is dark, and says what the button does. A list whose text fits shows none. The scroll thumb goes from 4 to 8 pixels under the pointer and back. These were open since stage 26.1.
+- 165 Rust test runs passed (8, 43 and 114), 5 of them new. Two of the new tests guard a rule that can be written wrongly (the short lists, and the equal distance up and down). Each was run against the wrong rule first and failed there. 11 click checks, 78 revisited pages without a difference, 14 isolated installer checks.
+- Cost: processor cycles per operation against stage 27, eight alternating rounds: repaint -8%, resize +3%, scroll +1%, page change 0%. That is no measurable change. Times in milliseconds were not usable because the PC was in use.
+
+Seen and not explained
+- In one loop of 29 repeats, Enter in a number field opened the first page 5 times. 211 later repeats of the same steps were all right, also with a change arriving from outside in the middle. Once in 60 runs the hidden test window became the window that receives the real keyboard, which would explain it. That is likely, not proven. The checks now give the keyboard back at once.
+- One of seven runs at 100% lost the mouse hold in the middle of dragging the thumb, while the PC was being used. Six repeats passed.
+
+Not verified: the window opening at its saved place on the real screen and maximised (off screen only the size can be checked; the rules for the place have unit tests), dragging the thumb with a real mouse, and 200%, which does not fit this screen. Stage 27.1 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.1.exe, SHA-256 3056FAC7B1AB0EF1FFEB5E048BB50AC8DAA49D601D374CDC94665C543288469B
+- Instalar_Winhance_Rust_Fase27.1.exe, SHA-256 8C2529C55EED7E179C7D9ED07DFDCA61AFC92DC46B4B9920331D18CC55F2EE66
+
+### Rust stage 27.2 · Clearer repair of a changed plan, focus and real-screen checks · 28 December 2026
+
+- A plan that Windows changed now says "o Windows tem 5% e o valor guardado é 0%", and its button is "Repor no Windows" with a hint that the saved values are written to Windows and do not change. The person had asked which way "Reparar" went. The action itself is unchanged.
+- Off-screen checks use a window name of their own, so opening Winhance while a check runs no longer finds the check window.
+- Checked with the keyboard: with Tab, every focused control is inside the visible page and shows its frame, on five pages at 100, 125, 150 and 175% and in the light theme (15 of 15 each on the final program). During development one run in 13 missed one frame once and was not repeated.
+- Checked on the real screen while the PC was idle: the window opens at the saved place and size, is saved and reopened maximised, restores to the saved place, and a place on a missing screen gives the usual window (6 of 6). The saved entry of the person was put back.
+- The Rust linter reports 5 notes of style and no fault. Nothing was changed for them.
+
+166 Rust test runs passed (8, 43 and 115). 942 screens without a control out of place, 27 and 32 window checks at each of four scales, 11 click checks, 86 revisited pages without a difference, 14 isolated installer checks.
+
+Not verified: the hint of the new button under the real pointer (its words were read from the hint window), dragging the scroll thumb with a real mouse, and 200%. Stage 27.2 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.2.exe, SHA-256 78F254FF3B82DDCCCD0C6688E2400B0F466B1960A86BE52E59353E5D998A84E7
+- Instalar_Winhance_Rust_Fase27.2.exe, SHA-256 D5A0F8A03000AB35944E3D36C4A6E8D7CB6506A2110B94CDFC2A99A81F214075
+
+### Rust stage 27.3 · The side menu in groups · 28 December 2026
+
+The person chose this from four proposals. The other three (one search for everything, a start page with a summary, lighter cards) were not made.
+
+- The pages on the left are in three named groups: ENERGIA (Planos, Energia, Processador, Ecrãs, Automação), TECLADO (Teclas) and WINDOWS (Privacidade, Sistema, Personalizar, Aplicações). Definições and Mais stay at the bottom, set apart by a line where there is room.
+- A window lower than 680 units has no room for the titles and shows a thin line between the groups instead. On this screen (1080 lines at 125%) the usual window has titles. At 150% and 175% the screen itself is too low, so those scales get lines.
+- No page moved, the order is the same and so are the keys Ctrl+1 to Ctrl+0.
+
+Checked: one unit test places the menu for every window height from 546 to 1500 units (no entry over another, titles right above their group, no line through an entry). It was seen to fail with a wrong rule. On the final program, at 100, 125, 150 and 175% and in the light theme: something is drawn between two groups and nothing between pages of one group, groups are further apart than pages, and the order is kept (10 of 10 each). 1067 screens without a control out of place. 27 window checks at each of four scales, 15 focus checks at four scales and in the light theme, 11 click checks, 83 revisited pages without a difference, 14 isolated installer checks. 167 Rust test runs passed (8, 43 and 116).
+
+Seen and not explained: of ten runs of the 32 checks of stage 27.1, two had failures (the menu of "Mostrar" did not take its choice once, Ctrl+F did not move the focus once). Six repeats right after passed. A press of the person anywhere closes an open menu of the hidden window, which would explain the first. Not proven.
+
+Not verified: the group titles on the real screen (off-screen pictures only), and the speed, which was not measured again because only the place of twelve entries changed. Stage 27.3 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.3.exe, SHA-256 9950287A75EA75B32A805F012FC2B22320CA6F0374D41990800A2D21E96D94C7
+- Instalar_Winhance_Rust_Fase27.3.exe, SHA-256 335AA79D888C1E4CDB286582979B681ACF3171F64A398BC6EABA04722459A303

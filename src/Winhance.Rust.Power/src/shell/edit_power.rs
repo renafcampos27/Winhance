@@ -204,25 +204,7 @@ fn commit(
     entries: &[Entry],
     save: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let old = entries
-        .iter()
-        .map(|e| {
-            Ok(Entry {
-                key: e.key,
-                value: read_back(io, plan, e)?,
-                name: e.name.clone(),
-                retry_cpu_zero: e.retry_cpu_zero,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    apply(io, plan, entries, true)?;
-    if let Err(err) = save() {
-        return match apply(io, plan, &old, true) {
-            Ok(()) => Err(format!("{err} Valores anteriores repostos.")),
-            Err(undo) => Err(format!("{err} Falha ao repor valores: {undo}")),
-        };
-    }
-    Ok(())
+    apply_checked(io, plan, entries, true, false, save)
 }
 pub fn change(
     path: &Path,
@@ -240,48 +222,17 @@ pub fn change(
 }
 pub fn activate_plan(path: &Path, before: Guid, plan: Guid, force: bool) -> Result<bool, String> {
     let _guard = lock_edits()?;
-    let mut edit = Edit::open(path)?;
-    if !installed(plan)? {
-        return Err("Plano indisponível".into());
-    }
-    require_active(&WindowsPower, before)?;
-    let mut io = WindowsPower;
-    if before != plan {
-        io.activate(plan).map_err(|e| format!("Windows {e}"))?;
-    }
-    // Logon can only restore one of the configured tray shortcuts.
-    let remember = edit.prefs.assigned(plan);
-    let result = (|| {
-        require_active(&io, plan)?;
-        let entries = if force {
-            let doc = edit
-                .prefs
-                .by_plan(PROFILES, plan)
-                .ok_or("Perfil indisponível")?;
-            let mut list = validate(Snapshot::deserialize(doc).map_err(|e| e.to_string())?, plan)?;
-            let battery = has_battery();
-            list.retain(|e| e.key.ac || battery);
-            if list.is_empty() {
-                return Err("Sem valores aplicáveis".into());
-            }
-            list
-        } else {
-            profile_entries(&io, plan, &edit.prefs)?
-        };
-        if !remember {
-            return apply(&mut io, plan, &entries, true);
-        }
-        edit.prefs.data["LastSelectedPowerPlanGuid"] = json!(plan.to_string());
-        commit(&mut io, plan, &entries, || edit.save(path, plan))
-    })();
-    if result.is_err() && before != plan && io.active() == Ok(plan) {
-        io.activate(before)
-            .map_err(|e| format!("Falha ao repor o plano anterior (Windows {e})."))?;
-    }
-    result?;
-    if before != plan {
-        crate::history::plan_changed(&edit.prefs, before, plan, "escolhido na janela");
-    }
+    let prefs = Preferences::read(path).map_err(|e| e.to_string())?;
+    let remember = activate_installed(
+        path,
+        plan,
+        &prefs,
+        Selection::Window {
+            expected: before,
+            force,
+        },
+        "escolhido na janela",
+    )?;
     crate::plans::schedule_check();
     Ok(remember)
 }
@@ -408,7 +359,11 @@ fn every_catalog_entry_has_a_matching_rule() {
         let rule = field(&entry.id).unwrap();
         let values = entry.recommended.iter().chain(&entry.default).flatten();
         for value in values.chain(entry.options.iter().map(|option| &option.0)) {
-            assert!((rule.min..=rule.max).contains(&u64::from(*value)), "{}", entry.id);
+            assert!(
+                (rule.min..=rule.max).contains(&u64::from(*value)),
+                "{}",
+                entry.id
+            );
         }
     }
     assert_eq!(crate::catalog::per_plan().count(), rules().unwrap().len());
@@ -420,5 +375,8 @@ fn an_unknown_current_value_stays_selectable() {
     assert!(list.contains(&(90, "90 s".into())) && list.contains(&(5400, "90 min".into())));
     assert!(list.is_sorted_by_key(|mode| mode.0));
     let boost = crate::catalog::find("processor-performance-boost-mode").unwrap();
-    assert_eq!(modes(boost, Some(9), Some(2)).len(), boost.options.len() + 1);
+    assert_eq!(
+        modes(boost, Some(9), Some(2)).len(),
+        boost.options.len() + 1
+    );
 }

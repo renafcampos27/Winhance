@@ -1,7 +1,9 @@
+#[path = "cpu_guard.rs"]
+mod cpu_guard;
 #[path = "tray.rs"]
 pub(crate) mod tray;
 use crate::automation::{Config, Engine, Inputs, Move};
-use crate::{display, history, power, preferences, watch::Watch};
+use crate::{display, history, keys, power, preferences, watch::Watch};
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 fn notify_editor(message: u32) {
     unsafe {
@@ -27,12 +29,14 @@ use winhance_power::{Guid, active_scheme, visit_plans};
 // Kept apart from the small display timer IDs and the audit IDs near usize::MAX.
 const AUTOMATION_TIMER: usize = 1 << 40;
 const PAUSE_TIMER: usize = AUTOMATION_TIMER + 1;
+const KEYS_TIMER: usize = AUTOMATION_TIMER + 2;
 const PAUSE: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Debug)]
 pub(crate) enum Work {
     Logon,
-    Select(String),
+    /// The plan and what asked for it.
+    Select(String, &'static str),
     Refresh(String),
     Audit(String, bool, u64),
     Automate(String, String),
@@ -46,9 +50,14 @@ pub(crate) enum WorkStatus {
 }
 
 pub(crate) enum Event {
+    /// A function key with an action was pressed.
+    Key(usize),
+    KeyFailed(String),
     Ready,
-    PowerChanged,
+    PowerChanged(Option<bool>),
+    CpuChanged,
     Edited,
+    BindingsChanged,
     MonitorArrived,
     Retry(usize),
     Completed(Work, Result<WorkStatus, String>),
@@ -158,6 +167,13 @@ enum ExitAction {
 
 struct Resident {
     native: bool,
+    /// Before the tray, so the keys are free when the next copy may start.
+    keys: keys::Keys,
+    keys_attempts: u8,
+    /// Count deliberate presses until the in-flight selection has finished.
+    pending_steps: usize,
+    guard: cpu_guard::Guard,
+    ac_line: Option<bool>,
     tray: tray::Tray,
     sender: Sender<Event>,
     executable: PathBuf,
@@ -202,6 +218,22 @@ fn power_source() -> (Option<bool>, Option<u8>) {
         },
         (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent),
     )
+}
+
+const KEY_SELECTION: &str = "escolhido com uma tecla";
+
+fn source_changed(previous: &mut Option<bool>, current: Option<bool>) -> bool {
+    let Some(next) = current else { return false };
+    previous.replace(next).is_some_and(|last| last != next)
+}
+
+// Apply only the final selection. Three presses across three plans are a full turn.
+fn cycle_target(count: usize, active: Option<usize>, steps: usize) -> Option<usize> {
+    if count == 0 || steps == 0 {
+        return None;
+    }
+    let slot = (active.unwrap_or(count - 1) + steps % count) % count;
+    (Some(slot) != active).then_some(slot)
 }
 
 impl Resident {
@@ -264,6 +296,84 @@ impl Resident {
         }
         self.scan_apps();
         self.evaluate_in(500);
+    }
+
+    /// Takes the function keys that the person chose, or gives them back.
+    fn load_keys(&mut self) {
+        self.keys_attempts = 0;
+        self.take_keys();
+    }
+
+    /// A key can be busy for a moment, for example while another copy closes.
+    fn take_keys(&mut self) {
+        if !self.native {
+            return;
+        }
+        let hwnd = self.tray.window_id() as _;
+        unsafe { KillTimer(hwnd, KEYS_TIMER) };
+        let missing = match Preferences::read(&self.settings) {
+            Ok(prefs) => self.keys.apply(keys::Config::read(&prefs.data)),
+            Err(error) => vec![format!("({error})")],
+        };
+        if missing.is_empty() {
+            return;
+        }
+        self.keys_attempts = self.keys_attempts.saturating_add(1);
+        let list = missing.join(", ");
+        if self.keys_attempts == 4 {
+            history::record(&format!("Teclas por ligar: {list}"));
+            let text = format!("Outro programa está a usar {list}. O Winhance volta a tentar.");
+            self.tray.notify("Winhance · Teclas", &text);
+        }
+        let delay = if self.keys_attempts < 4 { 1500 } else { 30000 };
+        unsafe { SetTimer(hwnd, KEYS_TIMER, delay, None) };
+    }
+
+    fn key(&mut self, index: usize) {
+        keys::remember(self.tray.window_id(), index);
+        notify_editor(WM_APP + 17);
+        match self.keys.action(index) {
+            None | Some(keys::Action::Nothing) => {}
+            Some(keys::Action::WindowsKey) => match self.keys.toggle_windows_key() {
+                Ok(true) => self.tray.inform(
+                    "Tecla Windows bloqueada",
+                    "Prima a mesma tecla para a desbloquear.",
+                ),
+                Ok(false) => self.tray.inform(
+                    "Tecla Windows desbloqueada",
+                    "Volta a funcionar como sempre.",
+                ),
+                Err(error) => self.tray.notify("Winhance · Teclas", &error),
+            },
+            Some(keys::Action::NextPlan) => self.next_plan(1),
+            Some(action) => {
+                let sender = self.sender.clone();
+                let hwnd = self.tray.window_id();
+                std::thread::spawn(move || {
+                    if let Err(error) = keys::perform(&action) {
+                        tray::post(&sender, hwnd, Event::KeyFailed(error));
+                    }
+                });
+            }
+        }
+    }
+
+    /// Goes through the plans of the icon menu.
+    fn next_plan(&mut self, steps: usize) {
+        if self.busy {
+            self.pending_steps = self.pending_steps.saturating_add(steps);
+            return;
+        }
+        let prefs = Preferences::read(&self.settings).unwrap_or_default();
+        let mut plans = prefs.slots(true);
+        plans.retain(|plan| plan.installed);
+        let now = plans.iter().position(|plan| plan.active);
+        if let Some(next) = cycle_target(plans.len(), now, steps) {
+            self.start_operation(Work::Select(plans[next].guid.clone(), KEY_SELECTION));
+        } else if plans.len() < 2 {
+            let text = "Não há outro plano nos atalhos do ícone. Escolha-os nas Definições.";
+            self.tray.notify("Winhance · Teclas", text);
+        }
     }
 
     fn scan_apps(&mut self) {
@@ -418,20 +528,25 @@ impl Resident {
         let path = self.settings.clone();
         let sender = self.sender.clone();
         let hwnd = self.tray.window_id();
+        let minima_only = self.guard.minima_only;
         std::thread::spawn(move || {
             let result = match &work {
-                Work::Audit(plan, verify, _) => power::audit(&path, plan, *verify).map(|fixed| {
-                    if fixed {
-                        WorkStatus::Corrected
-                    } else {
-                        WorkStatus::Done
-                    }
-                }),
+                Work::Audit(plan, verify, _) => {
+                    power::audit_scoped(&path, plan, *verify, minima_only).map(|fixed| {
+                        if fixed {
+                            WorkStatus::Corrected
+                        } else {
+                            WorkStatus::Done
+                        }
+                    })
+                }
                 Work::Automate(plan, cause) => {
                     power::automate(&path, plan, cause).map(|()| WorkStatus::Done)
                 }
                 Work::Logon => power::logon(&path).map(|()| WorkStatus::Done),
-                Work::Select(guid) => power::select(&path, guid).map(|()| WorkStatus::Done),
+                Work::Select(guid, cause) => {
+                    power::select(&path, guid, cause).map(|()| WorkStatus::Done)
+                }
                 Work::Refresh(guid) => display::apply_saved(&path, guid),
             };
             tray::post(&sender, hwnd, Event::Completed(work, result));
@@ -439,10 +554,21 @@ impl Resident {
     }
 
     fn schedule_cpu(&mut self, plan: Option<String>, verify: bool, delay: u32) {
+        self.schedule_scoped(plan, verify, delay, false)
+    }
+
+    fn schedule_scoped(
+        &mut self,
+        plan: Option<String>,
+        verify: bool,
+        delay: u32,
+        minima_only: bool,
+    ) {
         if !self.native {
             return;
         }
         let hwnd = self.tray.window_id() as _;
+        self.guard.minima_only = minima_only;
         if let Some((timer, _, _)) = self.audit.take() {
             unsafe {
                 KillTimer(hwnd, timer);
@@ -460,6 +586,8 @@ impl Resident {
             };
             if id != 0 {
                 self.audit = Some((id, guid, verify))
+            } else {
+                history::record("Não foi possível agendar a verificação da CPU.");
             }
         }
     }
@@ -485,12 +613,59 @@ impl Resident {
     }
 
     fn handle(&mut self, event: Event) -> bool {
-        let update_tip = self.native && !matches!(event, Event::Foreground(_));
+        let update_tip = self.native && !matches!(event, Event::Foreground(_) | Event::CpuChanged);
+        let startup = matches!(event, Event::Ready) && !self.logon;
+        let reset = matches!(
+            event,
+            Event::Ready
+                | Event::Edited
+                | Event::BindingsChanged
+                | Event::Resumed
+                | Event::Completed(Work::Select(..) | Work::Logon | Work::Automate(..), _)
+        ) || matches!(event,Event::PowerChanged(Some(ac)) if self.ac_line.is_some_and(|last|last!=ac));
+        let follow = matches!(
+            event,
+            Event::PowerChanged(_) | Event::Completed(Work::Refresh(_), _)
+        );
         let keep = self.process(event);
+        if keep && self.native && self.ready {
+            if reset || follow {
+                let plan = if reset {
+                    Self::current()
+                } else {
+                    self.cycle.active.clone()
+                };
+                self.guard.sync(&self.settings, plan, reset);
+                if startup {
+                    self.guard.dirty = true;
+                }
+            }
+            self.consume_cpu_change();
+        }
         if keep && update_tip {
             self.update_tip();
         }
         keep
+    }
+
+    /// Coalesce bursts. Existing audits will read the same keys. During writes hold
+    /// the event until completion, when the audit's outcome and next step are known.
+    fn consume_cpu_change(&mut self) {
+        if self.busy || !std::mem::take(&mut self.guard.dirty) || self.exit_action.is_some() {
+            return;
+        }
+        let Some(plan) = self.guard.plan().map(str::to_owned) else {
+            return;
+        };
+        if self.audit.as_ref().is_some_and(|(_, id, _)| id == &plan) {
+            return;
+        }
+        if Self::current().as_ref() != Some(&plan) {
+            return;
+        }
+        // At the limit run a read-only comparison. An echo of our own write is harmless.
+        let verify = self.guard.at_limit(std::time::Instant::now());
+        self.schedule_scoped(Some(plan), verify, 900, true);
     }
 
     fn process(&mut self, event: Event) -> bool {
@@ -505,7 +680,10 @@ impl Resident {
                     self.tray.schedule(5000);
                 }
                 self.load_rules();
+                self.load_keys();
             }
+            Event::Key(index) if self.ready && self.exit_action.is_none() => self.key(index),
+            Event::KeyFailed(error) => self.tray.notify("Winhance · Teclas", &error),
             Event::Foreground(pid) => {
                 if let Some(watch) = &mut self.automation.watch {
                     match watch.inspect(&self.automation.config, pid) {
@@ -535,6 +713,7 @@ impl Resident {
                 self.evaluate();
             }
             Event::Retry(PAUSE_TIMER) => self.unpause(),
+            Event::Retry(KEYS_TIMER) => self.take_keys(),
             Event::WatchFailed => return false,
             Event::MonitorArrived if self.ready && !self.cycle.pending => {
                 // Allow a newly attached panel to finish initialising. Frequency
@@ -546,17 +725,29 @@ impl Resident {
                     self.tray.schedule(1500);
                 }
             }
-            Event::PowerChanged if self.ready => {
+            Event::CpuChanged if self.ready && self.native => self.guard.dirty = true,
+            Event::PowerChanged(ac) if self.ready => {
                 self.evaluate_in(1500);
-                if self.cycle.observe(Self::current()) {
+                let changed = source_changed(&mut self.ac_line, ac);
+                let plan_changed = self.cycle.observe(Self::current());
+                if plan_changed || changed {
+                    // Let the vendor driver finish its work. A newer event replaces
+                    // this check. Retry and audit both re-check the active GUID.
                     self.schedule_cpu(self.cycle.active.clone(), false, 6000);
+                }
+                if plan_changed {
                     self.tray.cancel_timer();
                     self.refresh();
                 }
             }
+            Event::BindingsChanged if self.ready => {
+                self.load_rules();
+                self.load_keys();
+            }
             Event::Edited if self.ready => {
                 self.schedule_cpu(Self::current(), false, 6000);
                 self.load_rules();
+                self.load_keys();
             }
             Event::Retry(id) if self.audit.as_ref().is_some_and(|t| t.0 == id) => {
                 let (_, plan, verify) = self.audit.take().unwrap();
@@ -564,7 +755,7 @@ impl Resident {
                     KillTimer(self.tray.window_id() as _, id);
                 }
                 if self.busy {
-                    self.schedule_cpu(Some(plan), verify, 1500)
+                    self.schedule_scoped(Some(plan), verify, 1500, self.guard.minima_only)
                 } else if Self::current().as_ref() == Some(&plan) {
                     self.start_operation(Work::Audit(plan, verify, self.epoch))
                 }
@@ -579,7 +770,7 @@ impl Resident {
             Event::Completed(work, result) => {
                 if self.native {
                     match &work {
-                        Work::Select(_) | Work::Logon | Work::Automate(..) => {
+                        Work::Select(..) | Work::Logon | Work::Automate(..) => {
                             notify_editor(WM_APP + 15)
                         }
                         Work::Refresh(_) if result == Ok(WorkStatus::Done) => {
@@ -594,8 +785,15 @@ impl Resident {
                     Work::Audit(plan, verify, epoch) => {
                         if self.epoch == epoch && Self::current().as_ref() == Some(&plan) {
                             if let Err(e) = result {
-                                history::record(&format!("Verificação da CPU: {e}"));
-                                self.tray.notify("Winhance · CPU", &e);
+                                let mut message = e;
+                                if self.guard.plan() == Some(plan.as_str()) {
+                                    self.guard.pause();
+                                    message.push_str(" Proteção em pausa. Use Reparar ou mude de plano para retomar.");
+                                }
+                                history::record(&format!(
+                                    "Verificação da CPU em {plan} · {message}"
+                                ));
+                                self.tray.notify("Winhance · CPU", &message);
                                 notify_editor(WM_APP + 17);
                             } else if !verify && result == Ok(WorkStatus::Corrected) {
                                 notify_editor(WM_APP + 17);
@@ -603,7 +801,15 @@ impl Resident {
                                     "Correção automática: valores da CPU repostos em {}",
                                     plan.parse().map_or(plan.clone(), history::plan_name)
                                 ));
-                                self.schedule_cpu(Some(plan), true, 4000);
+                                if self.guard.plan() == Some(plan.as_str()) {
+                                    self.guard.corrected(std::time::Instant::now());
+                                }
+                                self.schedule_scoped(
+                                    Some(plan),
+                                    true,
+                                    4000,
+                                    self.guard.minima_only,
+                                );
                             }
                         }
                         if self.cycle.pending && (deferred || self.cycle.attempts == 0) {
@@ -628,14 +834,23 @@ impl Resident {
                         self.cycle.observe(Self::current());
                         self.refresh();
                     }
-                    Work::Select(_) => {
+                    Work::Select(plan, cause) => {
                         // The user decided. Drop an automatic change still waiting.
                         self.automation.pending = None;
-                        self.schedule_cpu(Self::current(), false, 6000);
+                        let current = Self::current();
                         if let Err(error) = &result {
+                            history::record(&format!("Falha na seleção do plano {plan} · {error}"));
                             self.tray.notify("Winhance · Energia", error);
+                        } else if current.as_deref() == Some(&plan) {
+                            self.schedule_cpu(current.clone(), false, 6000);
+                            if cause == KEY_SELECTION && self.pending_steps == 0 {
+                                let label = plan
+                                    .parse()
+                                    .map_or_else(|_| plan.clone(), history::plan_name);
+                                self.tray.inform("Plano de energia", &label);
+                            }
                         }
-                        self.cycle.observe(Self::current());
+                        self.cycle.observe(current);
                         self.refresh();
                     }
                     Work::Refresh(plan) => {
@@ -653,6 +868,10 @@ impl Resident {
                             self.tray.notify("Winhance · Frequência do ecrã", error);
                         }
                     }
+                }
+                if !self.busy && self.exit_action.is_none() && self.pending_steps > 0 {
+                    let steps = std::mem::take(&mut self.pending_steps);
+                    self.next_plan(steps);
                 }
                 if self.automation.due && !self.busy {
                     self.evaluate();
@@ -676,7 +895,9 @@ impl Resident {
                     tray::Selection::Resume => self.unpause(),
                     tray::Selection::Open => self.exit_action = Some(ExitAction::Open),
                     tray::Selection::Close => self.exit_action = Some(ExitAction::Close),
-                    tray::Selection::Plan(guid) => self.start_operation(Work::Select(guid)),
+                    tray::Selection::Plan(guid) => {
+                        self.start_operation(Work::Select(guid, "escolhido no ícone"))
+                    }
                     tray::Selection::None => {}
                 }
             }
@@ -773,6 +994,11 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
         settings,
         logon,
         resume_confirmation,
+        keys: keys::Keys::new(hwnd),
+        keys_attempts: 0,
+        pending_steps: 0,
+        guard: cpu_guard::Guard::default(),
+        ac_line: power_source().0,
         cycle: Cycle::default(),
         ready: false,
         busy: false,
@@ -813,7 +1039,7 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
     } else {
         tray::post(&sender, hwnd, Event::Ready);
     }
-    tray::pump(receiver, |event| resident.handle(event))
+    tray::pump(receiver, &mut resident)
 }
 
 #[cfg(test)]
@@ -891,6 +1117,11 @@ mod tests {
             epoch: 0,
             deferred: false,
             exit_action: None,
+            keys: keys::Keys::new(0),
+            keys_attempts: 0,
+            pending_steps: 0,
+            guard: cpu_guard::Guard::default(),
+            ac_line: power_source().0,
             automation: Automation::default(),
         };
         let open = || {
@@ -983,5 +1214,32 @@ mod tests {
         cycle.attempts = 3;
         assert_eq!(cycle.complete("B", false), None);
         assert!(!cycle.pending);
+    }
+}
+
+#[test]
+fn charger_notifications_ignore_duplicates_percentage_and_unknown_reads() {
+    let mut line = None;
+    assert!(!source_changed(&mut line, Some(true)));
+    assert!(!source_changed(&mut line, Some(true)));
+    assert!(!source_changed(&mut line, None));
+    assert!(source_changed(&mut line, Some(false)));
+    assert!(!source_changed(&mut line, Some(false)));
+    assert!(source_changed(&mut line, Some(true)));
+}
+
+#[test]
+fn cycle_bursts_match_sequential_presses() {
+    assert_eq!(cycle_target(0, None, 1), None);
+    for count in 1..=3 {
+        for active in (0..count).map(Some).chain([None]) {
+            for steps in 0..=50 {
+                let mut want = active;
+                for _ in 0..steps {
+                    want = Some(want.map_or(0, |i| (i + 1) % count));
+                }
+                assert_eq!(cycle_target(count, active, steps).or(active), want);
+            }
+        }
     }
 }

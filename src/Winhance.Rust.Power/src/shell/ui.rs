@@ -2,13 +2,15 @@
 //! navigation and screen readers work. Only the drawing is custom.
 use super::*;
 use crate::actions::Cmd;
-use crate::theme::{Canvas, Palette, Rect, Tone, buffered, measure, palette, theme_control};
+use crate::theme::{
+    Canvas, Palette, Rect, Tone, buffered, buffered_whole, measure, palette, theme_control,
+};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use windows_sys::Win32::UI::Controls::*;
 
-const MAX_WIDTH: i32 = 1000;
+const MAX_WIDTH: i32 = 1200;
 const MARGIN: i32 = 24;
 const PAD: i32 = 16;
 const TEXT_LEFT: i32 = 56;
@@ -57,6 +59,10 @@ pub struct Control {
     pub cmd: Cmd,
     pub back: Back,
     pub enabled: bool,
+    /// Picture in front of the text of a list.
+    pub glyph: &'static str,
+    /// What the pointer shows over it, where the text alone could be misread.
+    pub hint: &'static str,
 }
 impl Control {
     pub fn new(kind: Kind, text: impl Into<String>, width: i32, cmd: Cmd) -> Self {
@@ -70,6 +76,8 @@ impl Control {
             cmd,
             back: Back::Card,
             enabled: true,
+            glyph: "",
+            hint: "",
         }
     }
     pub fn combo(text: impl Into<String>, width: i32, cmd: Cmd) -> Self {
@@ -103,8 +111,21 @@ impl Control {
         control.name = format!("{name}: {state}");
         control
     }
+    pub fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+    /// Buttons below each other look tidy with one width.
+    pub fn at_least(mut self, width: i32) -> Self {
+        self.width = self.width.max(width);
+        self
+    }
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+    pub fn glyph(mut self, glyph: &'static str) -> Self {
+        self.glyph = glyph;
         self
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -151,6 +172,8 @@ pub struct Card {
 pub enum Item {
     Group(String),
     Card(Card),
+    /// Keyboard keys, each with the control that belongs to it.
+    Keys(Vec<(String, Control)>),
     Empty(String),
 }
 
@@ -177,6 +200,10 @@ struct View {
     placed: Vec<Placed>,
     scroll: i32,
     height: i32,
+    /// Where the pointer holds the scroll thumb, from its top.
+    drag: Option<i32>,
+    /// The pointer is over the scroll strip.
+    hot: bool,
 }
 thread_local! {
     static VIEW: RefCell<View> = RefCell::new(View::default());
@@ -185,10 +212,26 @@ thread_local! {
     static HOVER: Cell<usize> = const { Cell::new(0) };
 }
 
+const KEY_CAP: i32 = 60;
+const KEY_ROW: i32 = 40;
+/// Where each key goes, in two columns when there is room for them.
+fn key_cells(area: Rect, count: usize) -> Vec<Rect> {
+    let columns = if area.w >= 620 { 2 } else { 1 };
+    let between = 24;
+    let width = (area.w - 2 * PAD - (columns - 1) * between) / columns;
+    let cell = |index: i32| {
+        let (row, column) = (index / columns, index % columns);
+        let x = area.x + PAD + column * (width + between);
+        Rect::new(x, area.y + PAD + row * (KEY_ROW + 10), width, KEY_ROW)
+    };
+    (0..count as i32).map(cell).collect()
+}
+
 /// Positions in 96 dpi units, from the top of the page.
 fn arrange(items: &[Item], width: i32, dpi: i32) -> (Vec<Block>, Vec<(Control, Rect)>, i32) {
     let inner = (width - 2 * MARGIN).clamp(200, MAX_WIDTH);
-    let x = (width - inner) / 2;
+    // Wide windows keep the cards under the title instead of in the middle.
+    let x = MARGIN.min((width - inner) / 2).max(0);
     let mut y = 16;
     let mut blocks = Vec::new();
     let mut controls = Vec::new();
@@ -205,6 +248,17 @@ fn arrange(items: &[Item], width: i32, dpi: i32) -> (Vec<Block>, Vec<(Control, R
                 block.area = Rect::new(x, y, inner, height);
                 y += height + 4;
             }
+            Item::Keys(keys) => {
+                let cells = key_cells(Rect::new(x, y, inner, 0), keys.len());
+                let end = cells.last().map_or(y, |cell| cell.y + cell.h) + PAD;
+                block.area = Rect::new(x, y, inner, end - y);
+                for ((_, control), cell) in keys.iter().zip(cells) {
+                    let left = KEY_CAP + 10;
+                    let area = Rect::new(cell.x + left, cell.y, cell.w - left, cell.h);
+                    controls.push((control.clone(), area));
+                }
+                y = end + 4;
+            }
             Item::Card(card) => {
                 let spacing = |a: &Control| {
                     if matches!(a.kind, Kind::Icon(..)) {
@@ -213,23 +267,24 @@ fn arrange(items: &[Item], width: i32, dpi: i32) -> (Vec<Block>, Vec<(Control, R
                         GAP
                     }
                 };
-                let total: i32 = card
-                    .controls
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        c.width
-                            + if i + 1 < card.controls.len() {
-                                spacing(c)
-                            } else {
-                                0
-                            }
-                    })
-                    .sum();
+                let mut widths: Vec<i32> = card.controls.iter().map(|c| c.width).collect();
+                let gaps: i32 = card.controls.iter().rev().skip(1).map(spacing).sum();
+                let total = widths.iter().sum::<i32>() + gaps;
                 let left = if card.icon.is_empty() { PAD } else { TEXT_LEFT };
                 let beside = inner - left - PAD - total - if total > 0 { PAD } else { 0 };
                 // Narrow windows move the controls below the text.
                 let below = total > 0 && beside < 250;
+                // Wide lists give up some width there, so that all stay inside the card.
+                let over = total - (inner - left - PAD);
+                let lists = |c: &Control| matches!(c.kind, Kind::Combo | Kind::Number { .. });
+                let count = card.controls.iter().filter(|c| lists(c)).count() as i32;
+                if below && over > 0 && count > 0 {
+                    for (width, control) in widths.iter_mut().zip(&card.controls) {
+                        if lists(control) {
+                            *width = (*width - (over + count - 1) / count).max(120);
+                        }
+                    }
+                }
                 let text_width = if below { inner - left - PAD } else { beside };
                 let detail = if card.detail.is_empty() {
                     0
@@ -273,9 +328,9 @@ fn arrange(items: &[Item], width: i32, dpi: i32) -> (Vec<Block>, Vec<(Control, R
                     y + (height - strip) / 2
                 } + strip
                     - CONTROL;
-                for control in &card.controls {
-                    let area = Rect::new(cx, cy, control.width.min(inner - 2 * PAD), CONTROL);
-                    cx += control.width + spacing(control);
+                for (control, width) in card.controls.iter().zip(widths) {
+                    let area = Rect::new(cx, cy, width.min(inner - 2 * PAD), CONTROL);
+                    cx += width + spacing(control);
                     controls.push((control.clone(), area));
                 }
                 y += height + 4;
@@ -320,6 +375,19 @@ unsafe extern "system" fn watch<const EDIT: bool>(
             }
             _ => {}
         }
+        // The hint window hears of the pointer here. Letting it listen to every
+        // message of every button made resizing the window cost half as much again.
+        let tip = TIP.get() as HWND;
+        if !EDIT && !tip.is_null() && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+            let relay = MSG {
+                hwnd: h,
+                message: msg,
+                wParam: wp,
+                lParam: lp,
+                ..Default::default()
+            };
+            SendMessageW(tip, TTM_RELAYEVENT, 0, &relay as *const _ as isize);
+        }
         let pressed = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
         let still = STILL.get();
         if pressed {
@@ -355,6 +423,85 @@ pub fn focus_still(h: HWND) {
     unsafe { SetFocus(h) };
     STILL.set(before);
 }
+thread_local! {
+    static TIP: Cell<usize> = const { Cell::new(0) };
+    static TIP_TEXT: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+}
+/// One hint window for all controls. It asks for the words when it needs them.
+fn tip_window() -> HWND {
+    let known = TIP.get() as HWND;
+    if !known.is_null() {
+        return known;
+    }
+    unsafe {
+        let h = CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            null(),
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            0,
+            0,
+            0,
+            0,
+            main_window(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        let dpi = dpi_of(main_window());
+        SendMessageW(h, TTM_SETMAXTIPWIDTH, 0, scale(380, dpi) as isize);
+        theme_control(h);
+        TIP.set(h as usize);
+        h
+    }
+}
+fn tip_tool(parent: HWND, control: HWND) -> TTTOOLINFOW {
+    TTTOOLINFOW {
+        cbSize: size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND,
+        hwnd: parent,
+        uId: control as usize,
+        // This value asks the parent for the words each time.
+        lpszText: usize::MAX as *mut u16,
+        ..Default::default()
+    }
+}
+/// What a picture button does, or the text of a list or button that did not fit.
+fn tip_words(control: &Control, h: HWND) -> Option<String> {
+    let width = unsafe {
+        let mut r = RECT::default();
+        GetClientRect(h, &mut r);
+        unscale(r.right, dpi_of(h))
+    };
+    if !control.hint.is_empty() {
+        return Some(control.hint.to_owned());
+    }
+    let room = match control.kind {
+        Kind::Icon(..) => return Some(control.name.clone()),
+        Kind::Combo if control.glyph.is_empty() => width - 38,
+        Kind::Combo => width - 67,
+        Kind::Button { glyph: "", .. } => width - 8,
+        Kind::Button { .. } => width - 43,
+        _ => return None,
+    };
+    (measure(&control.text, 14, false, 4000, 96).0 > room).then(|| control.text.clone())
+}
+/// Answers the hint window. False when the message was about something else.
+pub fn tip(lp: isize) -> bool {
+    unsafe {
+        let head = &*(lp as *const NMHDR);
+        if head.code != TTN_GETDISPINFOW {
+            return false;
+        }
+        let h = head.idFrom as HWND;
+        let words = control_of(h).and_then(|control| tip_words(&control, h));
+        TIP_TEXT.with_borrow_mut(|text| {
+            *text = wide(&words.unwrap_or_default());
+            (*(lp as *mut NMTTDISPINFOW)).lpszText = text.as_mut_ptr();
+        });
+        true
+    }
+}
 static EDIT_PROC: OnceLock<isize> = OnceLock::new();
 static BUTTON_PROC: OnceLock<isize> = OnceLock::new();
 
@@ -364,7 +511,7 @@ fn hint(h: HWND) {
         return;
     };
     unsafe {
-        let dpi = GetDpiForWindow(h) as i32;
+        let dpi = dpi_of(h);
         let dc = GetDC(h);
         let mut r = RECT::default();
         GetClientRect(h, &mut r);
@@ -433,6 +580,8 @@ fn create(parent: HWND, id: usize, control: &Control) -> (HWND, HWND) {
             CONTROLS.with_borrow_mut(|c| c.insert(h as usize, control.clone()));
             let old = SetWindowLongPtrW(h, GWLP_WNDPROC, watch::<false> as *const () as isize);
             BUTTON_PROC.get_or_init(|| old);
+            let tool = tip_tool(parent, h);
+            SendMessageW(tip_window(), TTM_ADDTOOLW, 0, &tool as *const _ as isize);
             return (h, null_mut());
         }
         // An empty-sized label right before the field gives it its spoken name.
@@ -519,7 +668,7 @@ fn sync_controls(
     scroll: i32,
 ) -> (Vec<Placed>, Option<HWND>) {
     unsafe {
-        let dpi = GetDpiForWindow(parent) as i32;
+        let dpi = dpi_of(parent);
         let focus = GetFocus();
         let pairs = pair_up(&old, &wanted, &[focus, GetCapture()]);
         let in_order =
@@ -531,6 +680,10 @@ fn sync_controls(
             }
             if p.hwnd == focus {
                 lost = Some(index);
+            }
+            if !p.control.edit() {
+                let tool = tip_tool(parent, p.hwnd);
+                SendMessageW(tip_window(), TTM_DELTOOLW, 0, &tool as *const _ as isize);
             }
             DestroyWindow(p.hwnd);
             CONTROLS.with_borrow_mut(|c| c.remove(&(p.hwnd as usize)));
@@ -658,6 +811,22 @@ pub fn clear_search() {
         CLEARING.set(false);
     }
 }
+/// Ctrl+F. False on pages without a search box.
+pub fn focus_search() -> bool {
+    let find = |p: &Placed| (p.control.kind == Kind::Search).then_some(p.hwnd);
+    let Some(h) = TOOLS.with_borrow(|t| t.iter().find_map(find)) else {
+        return false;
+    };
+    unsafe {
+        SetFocus(h);
+        SendMessageW(h, EM_SETSEL, 0, -1);
+    }
+    true
+}
+/// A text or number field, where Home and End move inside the text.
+pub fn is_field(h: HWND) -> bool {
+    control_of(h).is_some_and(|control| control.edit())
+}
 pub fn focus_nav(index: usize) {
     if let Some(h) = TOOLS.with_borrow(|t| t.get(index).map(|p| p.hwnd)) {
         unsafe { SetFocus(h) };
@@ -689,14 +858,12 @@ pub fn layout() {
         return;
     }
     unsafe {
-        let dpi = GetDpiForWindow(h) as i32;
+        let dpi = dpi_of(h);
         let mut client = RECT::default();
         GetClientRect(h, &mut client);
         let items = VIEW.with_borrow(|v| v.items.clone());
         // The scroll bar always has its space, so the page never moves sideways.
-        let mut frame = RECT::default();
-        GetWindowRect(h, &mut frame);
-        let width = frame.right - frame.left - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi as u32);
+        let width = shown_width(h);
         let (blocks, controls, height) = arrange(&items, unscale(width, dpi), dpi);
         let (old, scroll) = VIEW.with_borrow_mut(|v| {
             v.blocks = blocks;
@@ -722,6 +889,128 @@ pub fn layout() {
             null_mut(),
             RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME,
         );
+    }
+}
+/// The page draws its own slim scroll thumb, so no dark track cuts through the
+/// rounded surface. The scroll bar of Windows stays outside the visible part,
+/// where other programs still find the position.
+#[derive(Clone, Copy)]
+struct Thumb {
+    /// The part of the page that reacts to the pointer.
+    strip: RECT,
+    track: (i32, i32),
+    top: i32,
+    size: i32,
+    /// The furthest scroll position.
+    reach: i32,
+}
+fn shown_width(h: HWND) -> i32 {
+    unsafe {
+        let mut frame = RECT::default();
+        GetWindowRect(h, &mut frame);
+        // The scroll bar of Windows always has the size of the real screen.
+        frame.right - frame.left - GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(h))
+    }
+}
+/// Length of the thumb and how far it is from the top of its track. The page
+/// is `height` long and `shown` of it can be seen.
+fn thumb_place(room: i32, shown: i32, height: i32, scroll: i32, least: i32) -> (i32, i32) {
+    let reach = (height - shown).max(1) as i64;
+    let size = ((room as i64 * shown as i64 / height.max(1) as i64) as i32).clamp(least, room);
+    let travel = (room - size) as i64 * (scroll as i64).clamp(0, reach) / reach;
+    (size, travel as i32)
+}
+fn thumb(h: HWND, height: i32, scroll: i32) -> Option<Thumb> {
+    unsafe {
+        let dpi = dpi_of(h);
+        let mut client = RECT::default();
+        GetClientRect(h, &mut client);
+        let reach = height - client.bottom;
+        let track = (scale(8, dpi), client.bottom - scale(8, dpi));
+        let room = track.1 - track.0;
+        if reach <= 0 || room <= scale(36, dpi) {
+            return None;
+        }
+        let (size, travel) = thumb_place(room, client.bottom, height, scroll, scale(36, dpi));
+        let width = shown_width(h);
+        Some(Thumb {
+            strip: RECT {
+                left: width - scale(14, dpi),
+                top: 0,
+                right: width,
+                bottom: client.bottom,
+            },
+            track,
+            top: track.0 + travel,
+            size,
+            reach,
+        })
+    }
+}
+fn thumb_now(h: HWND) -> Option<Thumb> {
+    let (height, scroll) = VIEW.with_borrow(|v| (v.height, v.scroll));
+    thumb(h, height, scroll)
+}
+fn redraw_strip(h: HWND) {
+    unsafe {
+        let dpi = dpi_of(h);
+        let mut strip = RECT::default();
+        GetClientRect(h, &mut strip);
+        strip.right = shown_width(h);
+        strip.left = strip.right - scale(14, dpi);
+        InvalidateRect(h, &strip, 0);
+    }
+}
+fn set_hot(h: HWND, hot: bool) {
+    if VIEW.with_borrow_mut(|v| std::mem::replace(&mut v.hot, hot)) == hot {
+        return;
+    }
+    redraw_strip(h);
+    if hot {
+        unsafe {
+            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            });
+        }
+    }
+}
+/// The pointer on the scroll strip. Returns false when the press was elsewhere.
+fn press_strip(h: HWND, x: i32, y: i32) -> bool {
+    let Some(t) = thumb_now(h).filter(|t| x >= t.strip.left) else {
+        return false;
+    };
+    if (t.top..t.top + t.size).contains(&y) {
+        VIEW.with_borrow_mut(|v| v.drag = Some(y - t.top));
+        unsafe { SetCapture(h) };
+        redraw_strip(h);
+    } else if y < t.top {
+        scroll_by(48 - page_height());
+    } else {
+        scroll_by(page_height() - 48);
+    }
+    true
+}
+fn drag_strip(h: HWND, y: i32) -> bool {
+    let Some(grip) = VIEW.with_borrow(|v| v.drag) else {
+        return false;
+    };
+    if let Some(t) = thumb_now(h) {
+        let room = (t.track.1 - t.track.0 - t.size).max(1) as i64;
+        scroll_to(((y - grip - t.track.0) as i64 * t.reach as i64 / room) as i32);
+    }
+    true
+}
+/// Puts the page in its place. Only the given size can be seen.
+pub fn place_view(x: i32, y: i32, width: i32, height: i32) {
+    let h = view();
+    unsafe {
+        let bar = GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(h));
+        MoveWindow(h, x, y, width + bar, height, 0);
+        // Windows owns the region from here on.
+        SetWindowRgn(h, CreateRectRgn(0, 0, width, height), 0);
     }
 }
 fn bar(h: HWND, page: i32) {
@@ -759,22 +1048,29 @@ pub fn scroll_to(target: i32) {
                 null_mut(),
                 SW_SCROLLCHILDREN | SW_INVALIDATE,
             );
+            // The thumb moved with the cards and belongs somewhere else now.
+            redraw_strip(h);
             bar(h, client.bottom);
             UpdateWindow(h);
         }
     }
 }
+/// Pixels for a distance in units. Up and down cover the same distance, also
+/// where a unit is one and a half pixels and halves would round one way only.
+fn scroll_step(dips: i32, dpi: i32) -> i32 {
+    scale(dips.abs(), dpi) * dips.signum()
+}
 pub fn scroll_by(dips: i32) {
-    let dpi = unsafe { GetDpiForWindow(view()) } as i32;
+    let dpi = dpi_of(view());
     let now = VIEW.with_borrow(|v| v.scroll);
-    scroll_to(now + scale(dips, dpi));
+    scroll_to(now + scroll_step(dips, dpi));
 }
 pub fn page_height() -> i32 {
     unsafe {
         let h = view();
         let mut client = RECT::default();
         GetClientRect(h, &mut client);
-        unscale(client.bottom, GetDpiForWindow(h) as i32)
+        unscale(client.bottom, dpi_of(h))
     }
 }
 /// Tab can reach a control that is outside the visible part.
@@ -789,7 +1085,7 @@ fn reveal(h: HWND) {
         GetWindowRect(h, &mut r);
         MapWindowPoints(null_mut(), page, (&mut r as *mut RECT).cast(), 2);
         GetClientRect(page, &mut client);
-        let margin = scale(48, GetDpiForWindow(page) as i32);
+        let margin = scale(48, dpi_of(page));
         let now = match VIEW.try_with(|v| v.try_borrow().map(|v| v.scroll)) {
             Ok(Ok(now)) => now,
             _ => return,
@@ -875,7 +1171,7 @@ fn paint_card(c: &Canvas, pal: &Palette, block: &Block, card: &Card) {
     let mut x = block.text.x;
     for (tone, text) in &card.pills {
         let (ink, back) = pal.tone(*tone);
-        let width = text.chars().count() as i32 * 7 + 18;
+        let width = measure(text, 11, true, 600, 96).0 + 20;
         let area = Rect::new(x, bottom - 19, width, 19);
         c.round(area, 9, back, None);
         c.text(
@@ -894,7 +1190,7 @@ fn paint_page(h: HWND) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(h, &mut ps);
-        let dpi = GetDpiForWindow(h) as i32;
+        let dpi = dpi_of(h);
         let pal = palette();
         VIEW.with_borrow(|v| {
             // Page coordinates, moved by the scroll position.
@@ -919,6 +1215,23 @@ fn paint_page(h: HWND) {
                             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
                         ),
                         Item::Card(card) => paint_card(c, &pal, block, card),
+                        Item::Keys(keys) => {
+                            c.round(block.area, 5, pal.card, Some(pal.card_line));
+                            for ((name, _), cell) in
+                                keys.iter().zip(key_cells(block.area, keys.len()))
+                            {
+                                // A darker lower edge makes it look like a real key.
+                                let key = Rect::new(cell.x, cell.y, KEY_CAP, cell.h);
+                                c.round(key, 6, pal.control_line, None);
+                                let top = Rect {
+                                    h: key.h - 3,
+                                    ..key
+                                };
+                                c.round(top, 6, pal.control, Some(pal.control_line));
+                                let line = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+                                c.text(name, top, 14, pal.ink, true, line);
+                            }
+                        }
                         Item::Empty(text) => {
                             c.round(block.area, 5, pal.card, Some(pal.card_line));
                             let r = Rect::new(
@@ -936,6 +1249,18 @@ fn paint_page(h: HWND) {
                         paint_field(c, p, p.area);
                     }
                 }
+                if let Some(t) = thumb(h, v.height, v.scroll) {
+                    let held = v.hot || v.drag.is_some();
+                    let wide = scale(if held { 6 } else { 3 }, dpi);
+                    let right = t.strip.right - scale(5, dpi);
+                    let area = RECT {
+                        left: right - wide,
+                        top: t.top + v.scroll,
+                        right,
+                        bottom: t.top + t.size + v.scroll,
+                    };
+                    c.round_px(area, if held { pal.soft } else { pal.faint });
+                }
             });
         });
         EndPaint(h, &ps);
@@ -946,13 +1271,13 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
     let Some(control) = control_of(item.hwndItem) else {
         return;
     };
-    let dpi = unsafe { GetDpiForWindow(item.hwndItem) } as i32;
+    let dpi = dpi_of(item.hwndItem);
     let pal = palette();
     let off = !control.enabled;
     let pressed = !off && item.itemState & ODS_SELECTED != 0;
     let hover = !off && HOVER.get() == item.hwndItem as usize;
     let ring = item.itemState & ODS_FOCUS != 0 && item.itemState & ODS_NOFOCUSRECT == 0;
-    buffered(item.hDC, item.rcItem, dpi, |c| {
+    buffered_whole(item.hDC, item.rcItem, dpi, |c| {
         let w = unscale(item.rcItem.right, dpi);
         let h = unscale(item.rcItem.bottom, dpi);
         let all = Rect::new(0, 0, w, h);
@@ -981,7 +1306,13 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
                 if on {
                     c.round(Rect::new(0, h / 2 - 9, 3, 18), 1, pal.accent, None);
                 }
-                c.icon(glyph, Rect::new(0, 7, w, 26), 22, pal.sections[section]);
+                // Short windows leave less room, so the picture gets smaller.
+                let (top, size) = match h {
+                    ..46 => (-1, 17),
+                    46..52 => (1, 19),
+                    _ => ((h - 40) / 2, 22),
+                };
+                c.icon(glyph, Rect::new(0, top, w, 26), size, pal.sections[section]);
                 c.text(
                     &control.text,
                     Rect::new(2, h - 19, w - 4, 18),
@@ -993,9 +1324,13 @@ pub fn paint_control(item: &DRAWITEMSTRUCT) {
             }
             Kind::Combo => {
                 c.round(all, 4, face, Some(pal.control_line));
+                let left = if control.glyph.is_empty() { 11 } else { 40 };
+                if !control.glyph.is_empty() {
+                    c.icon(control.glyph, Rect::new(11, 0, 20, h), 16, pal.accent);
+                }
                 c.text(
                     &control.text,
-                    Rect::new(11, 0, w - 38, h),
+                    Rect::new(left, 0, w - 27 - left, h),
                     14,
                     text_ink,
                     false,
@@ -1099,13 +1434,42 @@ unsafe extern "system" fn page_proc(h: HWND, msg: u32, wp: usize, lp: isize) -> 
                 1
             }
             WM_CTLCOLOREDIT => edit_color(wp as HDC),
+            WM_NOTIFY if tip(lp) => 0,
             WM_COMMAND => {
                 command(wp, lp as HWND);
                 0
             }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
+                if press_strip(h, lp as i16 as i32, (lp >> 16) as i16 as i32) =>
+            {
+                0
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                if !drag_strip(h, y) {
+                    set_hot(h, thumb_now(h).is_some_and(|t| x >= t.strip.left));
+                }
+                0
+            }
+            WM_MOUSELEAVE => {
+                set_hot(h, false);
+                0
+            }
+            WM_LBUTTONUP => {
+                if VIEW.with_borrow(|v| v.drag.is_some()) {
+                    ReleaseCapture();
+                }
+                0
+            }
+            WM_CAPTURECHANGED => {
+                if VIEW.with_borrow_mut(|v| v.drag.take()).is_some() {
+                    redraw_strip(h);
+                }
+                0
+            }
             WM_LBUTTONDOWN => {
                 // The whole box of a number field accepts the click.
-                let dpi = GetDpiForWindow(h) as i32;
+                let dpi = dpi_of(h);
                 let point = (lp as i16 as i32, (lp >> 16) as i16 as i32);
                 let field = VIEW.with_borrow(|v| {
                     let (x, y) = (unscale(point.0, dpi), unscale(point.1 + v.scroll, dpi));
@@ -1257,6 +1621,7 @@ pub fn create_page(main: HWND) -> bool {
 }
 pub fn retheme() {
     theme_control(view());
+    theme_control(tip_window());
 }
 
 /// A popup menu under the control that opened it. Empty labels are separators.
@@ -1352,13 +1717,58 @@ mod tests {
     }
 
     #[test]
+    fn a_page_down_and_a_page_up_end_where_they_started() {
+        for dpi in [96, 120, 144, 168, 192] {
+            for dips in 1..900 {
+                assert_eq!(scroll_step(dips, dpi), -scroll_step(-dips, dpi), "{dips} at {dpi}");
+            }
+        }
+        assert_eq!(scroll_step(0, 144), 0);
+    }
+    #[test]
+    fn scroll_thumb_reaches_both_ends_and_never_leaves_its_track() {
+        for (room, shown, height) in [(700, 716, 4000), (500, 516, 530), (700, 716, 90_000)] {
+            let reach = height - shown;
+            let (size, top) = thumb_place(room, shown, height, 0, 45);
+            assert!((45..=room).contains(&size));
+            assert_eq!(top, 0);
+            assert_eq!(thumb_place(room, shown, height, reach, 45).1, room - size);
+            // The space for the message at the bottom lets the page go a little further.
+            assert_eq!(thumb_place(room, shown, height, reach + 60, 45).1, room - size);
+            let mut last = 0;
+            for scroll in (0..=reach).step_by(7) {
+                let now = thumb_place(room, shown, height, scroll, 45).1;
+                assert!(now >= last && now + size <= room);
+                last = now;
+            }
+        }
+    }
+    #[test]
+    fn cards_start_under_the_title_in_wide_windows() {
+        let items = [card("A", pair())];
+        for width in [760, 1040, 1424, 2400] {
+            let (blocks, _, _) = arrange(&items, width, 96);
+            assert_eq!(blocks[0].area.x, MARGIN, "{width}");
+            assert!(blocks[0].area.w <= MAX_WIDTH);
+        }
+    }
+    #[test]
     fn cards_and_controls_never_overlap_at_any_width_or_scale() {
+        let wide = |text: &str| Control::combo(text, 270, Cmd::Refresh).caption("Na bateria");
+        let icon = || Control::icon("x", Tone::Good, "Usar", Cmd::Refresh);
         let items = [
             Item::Group("Um".into()),
             card("A", pair()),
             card("B", vec![]),
+            // Two long lists with their two picture buttons, as on the power page.
+            card("W", vec![icon(), icon(), wide("Um"), wide("Dois")]),
             Item::Group("Dois".into()),
             card("C", vec![Control::toggle(true, "C", Cmd::Refresh)]),
+            Item::Keys(
+                (1..=12)
+                    .map(|n| (format!("F{n}"), Control::combo("Valor", 0, Cmd::Refresh)))
+                    .collect(),
+            ),
             Item::Empty("Nada".into()),
         ];
         for dpi in [96, 120, 144, 192] {

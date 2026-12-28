@@ -25,6 +25,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isi
             }
             WM_INITDIALOG => {
                 theme::dialog_start(h, &[304, 1, 2]);
+                SetWindowTextW(h, w!("Nome do plano"));
                 SetWindowLongPtrW(h, GWLP_USERDATA, lp);
                 let name = &*(lp as *const String);
                 SetDlgItemTextW(h, 304, wide(name).as_ptr());

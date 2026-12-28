@@ -1,8 +1,8 @@
 1 24 "winhance.manifest"
-101 ICON "../Winhance.UI/Assets/AppIcons/winhance-rocket.ico"
+101 ICON "src/shell/winhance.ico"
 1 VERSIONINFO
-FILEVERSION 26,6,12,240
-PRODUCTVERSION 26,6,12,240
+FILEVERSION 26,6,12,273
+PRODUCTVERSION 26,6,12,273
 FILETYPE 1
 BEGIN
     BLOCK "StringFileInfo"
@@ -10,10 +10,10 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Winhance - Native preview"
-            VALUE "FileVersion", "26.06.12.24"
+            VALUE "FileVersion", "26.06.12.27.3"
             VALUE "ProductName", "Winhance (renafcampos27) - Native preview"
-            VALUE "ProductVersion", "26.06.12.24"
-            VALUE "OriginalFilename", "Winhance_Rust_Fase24.exe"
+            VALUE "ProductVersion", "26.06.12.27.3"
+            VALUE "OriginalFilename", "Winhance_Rust_Fase27.exe"
         END
     END
     BLOCK "VarFileInfo"
@@ -34,10 +34,10 @@ END
 
 203 DIALOGEX 0,0,248,78
 STYLE 0x80C808C0
-CAPTION "Winhance - Nome do plano"
+CAPTION "Nome do plano"
 FONT 10, "Segoe UI"
 BEGIN
  EDITTEXT 304, 10, 12, 228, 18, 0x10080
- DEFPUSHBUTTON "Guardar", 1, 84, 45, 72, 20
+ DEFPUSHBUTTON "Guardar", 1, 82, 45, 74, 20
  PUSHBUTTON "Cancelar", 2, 164, 45, 74, 20
 END

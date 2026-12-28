@@ -50,7 +50,7 @@ fn reconcile(
     verify_only: bool,
 ) -> Result<bool, String> {
     require_active(io, plan)?;
-    let mut drift = false;
+    let mut differences = Vec::new();
     for e in entries {
         let v = read_back(io, plan, e)?;
         if v != e.value {
@@ -63,15 +63,50 @@ fn reconcile(
                     e.value
                 ));
             }
-            drift = true;
+            differences.push(format!(
+                "{} ({}) · Windows {v}, guardado {}",
+                e.name,
+                if e.key.ac { "AC" } else { "DC" },
+                e.value
+            ));
         }
     }
-    if drift {
-        apply(io, plan, entries, true)?;
+    if differences.is_empty() {
+        return Ok(false);
     }
-    Ok(drift)
+    crate::history::record(&format!(
+        "Diferença de CPU em {plan} · {}",
+        differences.join(" · ")
+    ));
+    apply(io, plan, entries, true)?;
+    Ok(true)
 }
+pub fn watched_minima(path: &Path, id: &str) -> Result<Vec<Guid>, String> {
+    let prefs = Preferences::read(path).map_err(|e| e.to_string())?;
+    if prefs.using_backup() || !prefs.enabled("ReapplySavedPowerValues") {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for e in cpu_entries(&prefs, id.parse()?, has_battery())? {
+        if e.retry_cpu_zero && !keys.contains(&e.key.setting) {
+            keys.push(e.key.setting);
+        }
+    }
+    Ok(keys)
+}
+
+#[cfg(all(test, feature = "shell"))]
+#[allow(dead_code)]
 pub fn audit(path: &Path, id: &str, verify: bool) -> Result<bool, String> {
+    audit_scoped(path, id, verify, false)
+}
+
+pub fn audit_scoped(
+    path: &Path,
+    id: &str,
+    verify: bool,
+    minima_only: bool,
+) -> Result<bool, String> {
     let _guard = lock_edits()?;
     let plan: Guid = id.parse()?;
     if active_scheme() != Ok(plan) {
@@ -81,6 +116,17 @@ pub fn audit(path: &Path, id: &str, verify: bool) -> Result<bool, String> {
     if !prefs.enabled("ReapplySavedPowerValues") || prefs.using_backup() {
         return Ok(false);
     }
-    let entries = cpu_entries(&prefs, plan, has_battery())?;
-    reconcile(&mut WindowsPower, plan, &entries, verify)
+    let mut entries = cpu_entries(&prefs, plan, has_battery())?;
+    if minima_only {
+        entries.retain(|e| e.retry_cpu_zero);
+    }
+    let result = reconcile(&mut WindowsPower, plan, &entries, verify);
+    if minima_only && !matches!(result, Ok(false)) {
+        let status = match &result {
+            Ok(_) => "corrigido",
+            Err(_) => "não confirmado",
+        };
+        crate::history::record(&format!("Mínimos da CPU · {plan} · {status}"));
+    }
+    result
 }

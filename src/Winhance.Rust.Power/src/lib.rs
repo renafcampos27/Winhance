@@ -120,7 +120,20 @@ unsafe extern "system" {
     fn LocalFree(handle: *mut c_void) -> *mut c_void;
 }
 
+/// The plan in use. Windows has no answer for a moment while it stores a change,
+/// for example of the brightness, so a failure is asked again a few times.
 pub fn active_scheme() -> Result<Guid, u32> {
+    let mut answer = read_active_scheme();
+    for _ in 0..10 {
+        if answer.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        answer = read_active_scheme();
+    }
+    answer
+}
+fn read_active_scheme() -> Result<Guid, u32> {
     let mut scheme = null_mut();
     // Windows allocates the result with LocalAlloc.
     let status = unsafe { PowerGetActiveScheme(null_mut(), &mut scheme) };

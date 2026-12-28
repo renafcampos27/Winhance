@@ -4,6 +4,8 @@ mod automation;
 mod editor;
 #[path = "../resident/history.rs"]
 mod history;
+#[path = "../resident/keys.rs"]
+mod keys;
 #[allow(dead_code)]
 #[path = "../resident/preferences.rs"]
 mod preferences;
@@ -28,6 +30,7 @@ mod catalog;
 mod model;
 mod options;
 mod pages;
+mod place;
 mod plans;
 mod review;
 mod rules;
@@ -56,6 +59,15 @@ use windows_sys::{
     core::w,
 };
 const CLASS: *const u16 = w!("WinhanceStage23Shell");
+/// Off-screen checks use a name of their own. A real start then never takes a
+/// check window for the open program, and the tray never talks to one.
+fn window_class() -> *const u16 {
+    if offscreen() {
+        w!("WinhanceCheckShell")
+    } else {
+        CLASS
+    }
+}
 /// Same narrow navigation column as the original window.
 const SIDE: i32 = 92;
 fn wide(text: &str) -> Vec<u16> {
@@ -77,6 +89,7 @@ struct App {
     /// Chosen part of the Privacy, Customize and Apps pages.
     tab: usize,
     filter: pages::Filter,
+    show: pages::Show,
     apps: Apps,
     /// A change is waiting for the desktop shell to start again.
     explorer: bool,
@@ -114,12 +127,22 @@ fn test_option(name: &str) -> Option<i32> {
         .filter(|_| offscreen())
 }
 
+/// Off-screen checks can ask for the scale of another screen, such as --dpi=144.
+fn forced_dpi() -> Option<i32> {
+    static FORCED: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| test_option("--dpi").filter(|dpi| (96..=384).contains(dpi)))
+}
+/// Scale of the screen that a window is on.
+fn dpi_of(h: HWND) -> i32 {
+    forced_dpi().unwrap_or_else(|| unsafe { GetDpiForWindow(h) } as i32)
+}
+
 /// Width and height of the client area in 96 dpi units.
 fn client(h: HWND) -> (i32, i32) {
     let mut r = RECT::default();
     unsafe {
         GetClientRect(h, &mut r);
-        let dpi = GetDpiForWindow(h) as i32;
+        let dpi = dpi_of(h);
         (unscale(r.right, dpi), unscale(r.bottom, dpi))
     }
 }
@@ -144,9 +167,76 @@ fn panel(h: HWND) -> Rect {
     Rect::new(SIDE, top, width - SIDE - 12, height - top - 12 - notice)
 }
 
+/// The groups of the navigation, each with its first page.
+const GROUPS: [(&str, Page); 3] = [
+    ("ENERGIA", Page::Plans),
+    ("TECLADO", Page::Keys),
+    ("WINDOWS", Page::Privacy),
+];
+const GROUP_TITLE: i32 = 18;
+/// Room above a title, so that it reads as the start of its own group.
+const GROUP_SPACE: i32 = 10;
+/// Room for the line that stands for a title in a low window.
+const GROUP_GAP: i32 = 9;
+/// Where everything of the navigation goes, for a window of this height.
+struct Nav {
+    /// Top of each page, in the order of PAGES.
+    tops: [i32; 11],
+    /// Top of the last entry, "Mais".
+    more: i32,
+    tall: i32,
+    /// Group titles. A low window has no room for them and gets lines only.
+    titles: Vec<(&'static str, Rect)>,
+    /// Thin lines between the groups, by their top.
+    lines: Vec<i32>,
+}
+fn nav(height: i32) -> Nav {
+    let titled = (height - 146 - 3 * GROUP_TITLE - 2 * GROUP_SPACE) / 10;
+    let with_titles = titled >= 46;
+    // Short windows bring the entries closer together.
+    let step = if with_titles {
+        titled.min(62)
+    } else {
+        ((height - 146 - 2 * GROUP_GAP) / 10).clamp(40, 62)
+    };
+    let tall = step.min(54);
+    let more = height - 14 - tall;
+    let settings = more - 8 - tall;
+    let mut found = Nav {
+        tops: [settings; 11],
+        more,
+        tall,
+        titles: Vec::new(),
+        lines: Vec::new(),
+    };
+    let mut y = 12;
+    for page in PAGES.into_iter().filter(|page| *page != Page::Settings) {
+        if let Some(group) = GROUPS.iter().position(|(_, first)| *first == page) {
+            if with_titles {
+                y += if group > 0 { GROUP_SPACE } else { 0 };
+                let title = Rect::new(8, y, 76, GROUP_TITLE - 2);
+                found.titles.push((GROUPS[group].0, title));
+                y += GROUP_TITLE;
+            } else if group > 0 {
+                found.lines.push(y + GROUP_GAP / 2);
+                y += GROUP_GAP;
+            }
+        }
+        found.tops[page.index()] = y;
+        y += step;
+    }
+    // A line sets the two entries at the bottom apart, where there is room for it.
+    let above = y - step + tall;
+    if settings - above >= 10 {
+        found.lines.push((above + settings) / 2);
+    }
+    found
+}
 fn tools(h: HWND) -> Vec<(Control, Rect)> {
     let (width, height) = client(h);
     let mut list = Vec::new();
+    let nav = nav(height);
+    let tall = nav.tall;
     with(|app| {
         for page in PAGES {
             let control = Control::new(
@@ -159,14 +249,7 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
                 76,
                 Cmd::Go(page),
             );
-            // Short windows bring the entries closer together.
-            let step = ((height - 146) / 9).clamp(50, 62);
-            let y = if page == Page::Settings {
-                height - 130
-            } else {
-                12 + page.index() as i32 * step
-            };
-            list.push((control, Rect::new(8, y, 76, step.min(54))));
+            list.push((control, Rect::new(8, nav.tops[page.index()], 76, tall)));
         }
         let more = Kind::Nav {
             glyph: "\u{E712}",
@@ -175,7 +258,7 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
         };
         list.push((
             Control::new(more, "Mais", 76, Cmd::More),
-            Rect::new(8, height - 68, 76, 54),
+            Rect::new(8, nav.more, 76, tall),
         ));
         let mut x = SIDE;
         if app.page.per_plan() {
@@ -224,15 +307,35 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
                 .named(format!("Mostrar aplicações: {text}"));
             list.push((show, Rect::new(width - 158, 80, 146, 32)));
         }
+        // What is on the right of the tabs ends here.
+        let mut edge = width - 12;
+        if app.page.option_page() {
+            let text = app.show.name();
+            let name = format!("Mostrar opções: {text}");
+            // A narrow window has no room for the words beside the tabs.
+            let control = if x + 2 + 190 <= edge {
+                Control::combo(text, 190, Cmd::PickShow).named(name)
+            } else {
+                let tone = if app.show == pages::Show::All {
+                    Tone::Plain
+                } else {
+                    Tone::Accent
+                };
+                Control::icon("\u{E71C}", tone, name, Cmd::PickShow)
+            };
+            edge -= control.width;
+            list.push((control.clone(), Rect::new(edge, 80, control.width, 32)));
+            edge -= 8;
+        }
         if app.page.option_page() && app.explorer {
             let text = "Reiniciar o Explorador";
             let button = Control::button(text, "\u{E72C}", Cmd::RestartExplorer).primary();
-            let button = if x + button.width > width - 12 {
+            let button = if x + 2 + button.width > edge {
                 Control::icon("\u{E72C}", Tone::Accent, text, Cmd::RestartExplorer)
             } else {
                 button
             };
-            let area = Rect::new(width - 12 - button.width, 80, button.width, 32);
+            let area = Rect::new(edge - button.width, 80, button.width, 32);
             list.push((button, area));
         }
         if app.page == Page::Plans {
@@ -293,20 +396,11 @@ fn refresh_window(h: HWND, keep_scroll: bool) {
     }
 }
 fn place_page(h: HWND) {
-    let dpi = unsafe { GetDpiForWindow(h) } as i32;
+    let dpi = dpi_of(h);
     // The inset keeps the rounded corners of the surface visible.
     let r = panel(h);
     let edge = |n: i32| scale(n, dpi);
-    unsafe {
-        MoveWindow(
-            ui::view(),
-            edge(r.x + 4),
-            edge(r.y + 4),
-            edge(r.w - 8),
-            edge(r.h - 8),
-            0,
-        );
-    }
+    ui::place_view(edge(r.x + 4), edge(r.y + 4), edge(r.w - 8), edge(r.h - 8));
 }
 fn retheme(h: HWND) {
     theme::apply(h, with(|app| app.light));
@@ -325,7 +419,7 @@ fn paint(h: HWND) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(h, &mut ps);
-        let dpi = GetDpiForWindow(h) as i32;
+        let dpi = dpi_of(h);
         let (width, height) = client(h);
         let surface = panel(h);
         let top = height - 54;
@@ -343,12 +437,18 @@ fn paint(h: HWND) {
                 );
                 let room = if app.page.searchable() { 270 } else { 150 };
                 let text = Rect::new(SIDE + 66, 10, width - SIDE - 66 - room, 38);
-                c.text(app.page.title(), text, 28, p.ink, true, line);
+                // A long title in a narrow window is drawn smaller, never cut.
+                let title = app.page.title();
+                let fits = theme::measure(title, 28, true, 4000, dpi).0 <= text.w;
+                c.text(title, text, if fits { 28 } else { 23 }, p.ink, true, line);
                 let mut note = app.page.subtitle().to_owned();
                 if !app.data.source.is_empty() && app.page == Page::Plans {
                     note = format!("{} · {}", app.data.source, note);
                 }
-                if app.data.prefs.using_backup() {
+                // Missing files load as an empty object. Only a read error falls back to null.
+                if app.data.prefs.data.is_null() {
+                    note = "Não foi possível ler as preferências nem a cópia de segurança.".into();
+                } else if app.data.prefs.using_backup() {
                     note = "A usar a cópia de segurança das preferências".into();
                 }
                 c.text(
@@ -377,16 +477,25 @@ fn paint(h: HWND) {
                         _ => "\u{E783}",
                     };
                     c.icon(glyph, Rect::new(surface.x + 12, top, 24, 42), 16, ink);
-                    c.text(
-                        message,
-                        Rect::new(surface.x + 46, top, surface.w - 100, 42),
-                        14,
-                        p.ink,
-                        false,
-                        line,
-                    );
+                    let room = Rect::new(surface.x + 46, top, surface.w - 100, 42);
+                    if theme::measure(message, 14, false, 4000, dpi).0 <= room.w {
+                        c.text(message, room, 14, p.ink, false, line);
+                    } else {
+                        // A long message takes two smaller lines instead of losing its end.
+                        let lines = Rect::new(room.x, top + 4, room.w, 34);
+                        let wrap = DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
+                        c.text(message, lines, 12, p.ink, false, wrap);
+                    }
                 }
                 c.round(surface, 8, p.panel, None);
+                let nav = nav(height);
+                for (title, area) in &nav.titles {
+                    let middle = DT_CENTER | DT_SINGLELINE | DT_BOTTOM;
+                    c.text(title, *area, 10, p.faint, true, middle);
+                }
+                for top in &nav.lines {
+                    c.fill(Rect::new(22, *top, 48, 1), p.control_line);
+                }
                 ui::paint_tools(c);
             });
         });
@@ -399,7 +508,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         match msg {
             WM_CREATE => {
                 MAIN.set(h as usize);
-                let data = Snapshot::capture(None, None);
+                let mut data = Snapshot::capture(None, None);
+                // Off-screen checks can ask to see a plan that Windows changed.
+                if test_option("--drift").is_some()
+                    && let Some(plan) = data.plans.last_mut()
+                {
+                    let values = "o Windows tem 5% e o valor guardado é 0% (corrente e bateria)";
+                    plan.drift = ["Estado mínimo do processador", "Mínimo de núcleos de estacionamento de CPU"]
+                        .map(|title| format!("{title}: {values}"))
+                        .into();
+                }
                 let light = match test_option("--light") {
                     Some(n) => n == 1,
                     None => data.prefs.data["Theme"]
@@ -415,6 +533,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     notice: None,
                     tab: test_option("--tab").unwrap_or(0) as usize,
                     filter: pages::Filter::All,
+                    show: match test_option("--show") {
+                        Some(1) => pages::Show::Advice,
+                        Some(2) => pages::Show::Changed,
+                        _ => pages::Show::All,
+                    },
                     apps: Apps::default(),
                     explorer: false,
                 }));
@@ -488,6 +611,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 0
             }
             WM_CTLCOLOREDIT => ui::edit_color(wp as HDC),
+            WM_NOTIFY if ui::tip(lp) => 0,
             WM_DRAWITEM if lp != 0 => {
                 ui::paint_control(&*(lp as *const DRAWITEMSTRUCT));
                 1
@@ -502,11 +626,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 0
             }
             WM_GETMINMAXINFO => {
-                let dpi = GetDpiForWindow(h) as i32;
-                (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT {
-                    x: scale(760, dpi),
-                    y: scale(640, dpi),
-                };
+                let dpi = dpi_of(h);
+                // A small or strongly scaled screen is lower than the usual least height.
+                // The window must still fit on it, or its lower part could not be reached.
+                let (x, y) = place::least_size(h, (scale(760, dpi), scale(640, dpi)));
+                (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
                 0
             }
             WM_DPICHANGED => {
@@ -529,6 +653,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 0
             }
             WM_DESTROY => {
+                place::save(h);
                 PostQuitMessage(0);
                 0
             }
@@ -563,6 +688,26 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
             }
             VK_NEXT => ui::scroll_by(ui::page_height() - 48),
             VK_PRIOR => ui::scroll_by(48 - ui::page_height()),
+            VK_TAB if control => {
+                // Ctrl+Tab goes through the sections of a page, with Shift backwards.
+                let (count, now) = with(|app| (app.page.tabs().len(), app.tab));
+                if count == 0 {
+                    return false;
+                }
+                let back = GetKeyState(VK_SHIFT as i32) < 0;
+                let step = if back { count - 1 } else { 1 };
+                actions::post(Cmd::Tab((now + step) % count), null_mut());
+            }
+            VK_F1 => actions::post(Cmd::Help, null_mut()),
+            // Ctrl+comma, the usual key for settings. The digits end at the tenth page.
+            VK_OEM_COMMA if control => {
+                ui::focus_nav(Page::Settings.index());
+                actions::post(Cmd::Go(Page::Settings), null_mut());
+            }
+            VK_HOME if control && !ui::is_field(focus) => ui::scroll_to(0),
+            VK_END if control && !ui::is_field(focus) => ui::scroll_to(i32::MAX / 2),
+            // Ctrl+F, as in most programs.
+            0x46 if control => return ui::focus_search(),
             48..=57 if control => {
                 // Zero stands for the tenth page.
                 let page = (key as usize + 1) % 10;
@@ -664,13 +809,13 @@ fn main() {
             hInstance: inst,
             hIcon: icon,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: CLASS,
+            lpszClassName: window_class(),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
             return;
         }
-        let dpi = GetDpiForSystem() as i32;
+        let dpi = forced_dpi().unwrap_or(GetDpiForSystem() as i32);
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
         let size = |name, wanted| scale(test_option(name).unwrap_or(wanted), dpi);
@@ -678,16 +823,28 @@ fn main() {
         let height = size("--height", 800).min(area.bottom - area.top);
         let offscreen = std::env::args().any(|a| a == "--offscreen-test");
         let (x, y) = if offscreen {
-            (-6000, -4000)
+            // A check of the pointer needs the window on the screen, still without the focus.
+            let at = |name, hidden| test_option(name).unwrap_or(hidden);
+            (at("--x", -6000), at("--y", -4000))
         } else {
             (
                 (area.right + area.left - width) / 2,
                 (area.bottom + area.top - height) / 2,
             )
         };
+        // The window opens where it was closed, if that screen is still there.
+        let saved = place::read((
+            scale(760, dpi).min(area.right - area.left),
+            scale(640, dpi).min(area.bottom - area.top),
+        ));
+        let (x, y, width, height) = match saved {
+            Some(place) if offscreen => (x, y, place.width, place.height),
+            Some(place) => (place.x, place.y, place.width, place.height),
+            None => (x, y, width, height),
+        };
         let h = CreateWindowExW(
             0,
-            CLASS,
+            window_class(),
             w!("Winhance"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             x,
@@ -704,6 +861,8 @@ fn main() {
         }
         if offscreen {
             ShowWindow(h, SW_SHOWNOACTIVATE);
+        } else if saved.is_some_and(|place| place.maximised) {
+            ShowWindow(h, SW_SHOWMAXIMIZED);
         } else {
             ShowWindow(h, SW_SHOW);
         }
@@ -722,5 +881,49 @@ fn main() {
                 DispatchMessageW(&msg);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    #[test]
+    fn navigation_fits_every_window_height_and_keeps_its_groups() {
+        // 546 is the lowest client area that a window can get, on 1080 lines at 175 percent.
+        for height in 546..=1500 {
+            let nav = nav(height);
+            let settings = nav.tops[Page::Settings.index()];
+            let mut last = 0;
+            for page in PAGES.into_iter().filter(|page| *page != Page::Settings) {
+                let top = nav.tops[page.index()];
+                assert!(top >= last, "{height}: {page:?} starts inside the entry above");
+                last = top + nav.tall;
+            }
+            assert!(last <= settings, "{height}: the pages reach the lower entries");
+            assert!(settings + nav.tall <= nav.more && nav.more + nav.tall <= height);
+            // A title is right above the first page of its group and below what comes before.
+            assert!(matches!(nav.titles.len(), 0 | 3), "{height}");
+            for ((name, title), (group, first)) in nav.titles.iter().zip(GROUPS) {
+                assert_eq!(*name, group);
+                let below = nav.tops[first.index()];
+                assert!(title.y + title.h <= below && below - title.y <= GROUP_TITLE);
+                let above = PAGES
+                    .iter()
+                    .map(|page| nav.tops[page.index()])
+                    .filter(|top| *top < title.y)
+                    .max();
+                assert!(above.is_none_or(|top| top + nav.tall <= title.y), "{height}");
+            }
+            // No line runs through an entry.
+            for line in &nav.lines {
+                for top in nav.tops.iter().chain([&nav.more]) {
+                    assert!(!(*top..top + nav.tall).contains(line), "{height}: line {line}");
+                }
+            }
+        }
+        // The usual window names its three groups. The smallest one only separates them.
+        assert_eq!(nav(768).titles.len(), 3);
+        let low = nav(601);
+        assert!(low.titles.is_empty() && low.lines.len() >= 2);
     }
 }

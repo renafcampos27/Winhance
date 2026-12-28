@@ -44,18 +44,36 @@ pub struct Snapshot {
     pub rules: Result<Config, String>,
 }
 
-/// Saved values that Windows no longer has, as text for each side.
+/// Saved values that Windows no longer has, as text for each side. The value
+/// of Windows comes first, because that is the one that is wrong.
 pub fn difference(setting: &Setting, saved: &Saved) -> Option<String> {
     let mut parts = Vec::new();
     for (ac, name) in [(true, "corrente"), (false, "bateria")] {
-        let current = setting.side(ac);
         if let Some(&old) = saved.get(&(setting.id.to_owned(), ac))
-            && current.is_some_and(|now| now != old)
+            && let Some(now) = setting.side(ac)
+            && now != old
         {
-            parts.push(format!("{} ({name})", setting.label(Some(old))));
+            parts.push((name, old, now));
         }
     }
-    (!parts.is_empty()).then(|| parts.join(" e "))
+    let describe = |name: &str, old: u32, now: u32| {
+        format!(
+            "o Windows tem {} e o valor guardado é {} ({name})",
+            setting.label(Some(now)),
+            setting.label(Some(old))
+        )
+    };
+    match parts.as_slice() {
+        [] => None,
+        [(_, a, b), (_, c, d)] if a == c && b == d => Some(describe("corrente e bateria", *a, *b)),
+        _ => Some(
+            parts
+                .into_iter()
+                .map(|(name, old, now)| describe(name, old, now))
+                .collect::<Vec<_>>()
+                .join("  /  "),
+        ),
+    }
 }
 
 fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan {
@@ -78,8 +96,8 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
             "processor-max-state" => plan.max = [setting.ac, setting.dc],
             _ => {}
         }
-        if difference(&setting, &saved).is_some() {
-            plan.drift.push(setting.title.to_owned());
+        if let Some(values) = difference(&setting, &saved) {
+            plan.drift.push(format!("{}: {values}", setting.title));
         }
     }
     plan
@@ -195,13 +213,25 @@ fn difference_names_only_the_side_that_changed() {
             ((setting.id.to_owned(), false), dc),
         ])
     };
-    assert_eq!(difference(&setting, &saved(0, 0)).unwrap(), "0% (corrente)");
+    assert_eq!(
+        difference(&setting, &saved(0, 0)).unwrap(),
+        "o Windows tem 5% e o valor guardado é 0% (corrente)"
+    );
     assert_eq!(
         difference(&setting, &saved(0, 10)).unwrap(),
-        "0% (corrente) e 10% (bateria)"
+        "o Windows tem 5% e o valor guardado é 0% (corrente)  /  \
+         o Windows tem 0% e o valor guardado é 10% (bateria)"
     );
     assert_eq!(difference(&setting, &saved(5, 0)), None);
     assert_eq!(difference(&setting, &HashMap::new()), None);
+    let mut both = setting.clone();
+    both.dc = Some(5);
+    assert_eq!(
+        difference(&both, &saved(0, 0)).unwrap(),
+        "o Windows tem 5% e o valor guardado é 0% (corrente e bateria)"
+    );
+    both.dc = None;
+    assert_eq!(difference(&both, &saved(5, 0)), None);
 }
 
 /// Prints how long each part of a reading takes. Run by hand with --release.

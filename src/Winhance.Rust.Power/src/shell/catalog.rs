@@ -1,5 +1,6 @@
 //! Names, groups, options and suggested values taken from the original Winhance.
-//! Regenerate catalog.json with extras/export_rust_power_catalog.py.
+//! Regenerate catalog.json with extras/export_rust_power_catalog.py, then run
+//! extras/polish_rust_texts.py for the wording.
 use serde::Deserialize;
 use std::sync::OnceLock;
 

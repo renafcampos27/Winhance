@@ -9,7 +9,8 @@ use crate::software::{self, Task, Way};
 use crate::theme::Tone;
 use crate::tweaks::{self, Place, Tweak};
 use crate::ui::{Card, Control, Item, Kind};
-use crate::{App, options, power, system};
+use crate::{App, keys, options, power, system};
+use windows_sys::{Win32::UI::WindowsAndMessaging::FindWindowW, core::w};
 use winhance_power::Guid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,18 +20,20 @@ pub enum Page {
     Processor,
     Screens,
     Automation,
+    Keys,
     Privacy,
     System,
     Customize,
     Apps,
     Settings,
 }
-pub const PAGES: [Page; 10] = [
+pub const PAGES: [Page; 11] = [
     Page::Plans,
     Page::Energy,
     Page::Processor,
     Page::Screens,
     Page::Automation,
+    Page::Keys,
     Page::Privacy,
     Page::System,
     Page::Customize,
@@ -48,6 +51,7 @@ impl Page {
             Self::Processor => "\u{E950}",
             Self::Screens => "\u{E7F4}",
             Self::Automation => "\u{E945}",
+            Self::Keys => "\u{E765}",
             Self::Privacy => "\u{EA18}",
             Self::System => "\u{EC4A}",
             Self::Customize => "\u{E771}",
@@ -62,6 +66,7 @@ impl Page {
             Self::Processor => "Processador",
             Self::Screens => "Ecrãs",
             Self::Automation => "Automação",
+            Self::Keys => "Teclas",
             Self::Privacy => "Privacidade",
             Self::System => "Sistema",
             Self::Customize => "Personalizar",
@@ -72,6 +77,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::Plans => "Planos de energia",
+            Self::Keys => "Teclas de função",
             Self::Privacy => "Privacidade e segurança",
             Self::System => "Desempenho e sistema",
             Self::Apps => "Aplicações e funcionalidades",
@@ -85,6 +91,7 @@ impl Page {
             Self::Processor => "Velocidade, boost e núcleos de cada plano",
             Self::Screens => "Frequência de cada ecrã em cada plano",
             Self::Automation => "Mude de plano com o carregador, a bateria e as aplicações",
+            Self::Keys => "Escolha o que faz cada tecla, de F1 a F12",
             Self::Privacy => "O que o Windows recolhe, mostra e partilha",
             Self::System => "Jogos, serviços, tarefas, efeitos, atualizações, som e notificações",
             Self::Customize => "Explorador, barra de tarefas, menu Iniciar e tema",
@@ -128,6 +135,24 @@ impl Page {
 
 /// Every value field has the same width, so the two columns line up on all cards.
 const FIELD: i32 = 190;
+pub const REPAIR_HINT: &str = "Escreve no Windows os valores que guardou no Winhance para este \
+                               plano. Os valores guardados não mudam.";
+/// The same text with a capital first letter, to stand on its own.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+/// Width of a list that shows the longest of these values, within limits.
+fn list_width(values: &[&str], least: i32, most: i32) -> i32 {
+    let longest = values
+        .iter()
+        .map(|text| crate::theme::measure(text, 14, false, 4000, 96).0);
+    // Letters are a little wider on screens scaled to 125 or 175 percent.
+    (longest.max().unwrap_or(0) * 106 / 100 + 42).clamp(least, most)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
@@ -146,10 +171,48 @@ impl Filter {
     }
 }
 
+/// Which options of Windows a page lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Show {
+    All,
+    /// A recommendation exists and Windows has another state.
+    Advice,
+    /// Windows no longer has the state it starts with.
+    Changed,
+}
+pub const SHOWS: [Show; 3] = [Show::All, Show::Advice, Show::Changed];
+impl Show {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "Todas",
+            Self::Advice => "Fora do recomendado",
+            Self::Changed => "Alteradas",
+        }
+    }
+    /// An unknown state is in neither list, because nothing can be said about it.
+    fn keeps(self, tweak: &Tweak, now: Option<usize>) -> bool {
+        let differs = |wanted: Option<usize>| wanted.is_some() && now.is_some() && now != wanted;
+        match self {
+            Self::All => true,
+            Self::Advice => differs(tweak.recommended),
+            Self::Changed => differs(tweak.default),
+        }
+    }
+    fn nothing(self) -> &'static str {
+        match self {
+            Self::All => "Nenhuma opção corresponde à pesquisa. Prima Esc para a apagar.",
+            Self::Advice => "Aqui, todas as opções com recomendação já a seguem.",
+            Self::Changed => "Aqui, nenhuma opção foi alterada em relação ao Windows de origem.",
+        }
+    }
+}
+
 pub fn build(app: &App) -> Vec<Item> {
     let search = app.search.trim().to_lowercase();
     match app.page {
-        page if page.option_page() => options_page(app.page, &app.data, &search, app.tab),
+        page if page.option_page() => {
+            options_page(app.page, &app.data, &search, app.tab, app.show)
+        }
         Page::Apps => software_page(app, &search),
         page => content(page, &app.data, &search, app.light),
     }
@@ -169,6 +232,7 @@ fn content(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> 
         Page::Processor => settings(data, Entry::processor),
         Page::Screens => screens(data),
         Page::Automation => automation(data),
+        Page::Keys => function_keys(data),
         _ => preferences(data, light),
     }
 }
@@ -191,8 +255,11 @@ fn grouped<'a>(cards: impl Iterator<Item = (&'a str, Card)>, empty: &str) -> Vec
         .collect()
 }
 
-fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize) -> Vec<Item> {
+fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize, show: Show) -> Vec<Item> {
     let here = |tweak: &&&'static Tweak| {
+        if !show.keeps(tweak, data.tweaks.get(&tweak.id)) {
+            return false;
+        }
         if !search.is_empty() {
             return [&tweak.title, &tweak.detail, &tweak.group]
                 .iter()
@@ -217,7 +284,11 @@ fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize) -> Vec<It
     let cards = tweaks::all().iter().filter(here);
     grouped(
         cards.map(|tweak| (&*tweak.group, tweak_card(tweak, data))),
-        "Nenhuma opção corresponde à pesquisa.",
+        if search.is_empty() {
+            show.nothing()
+        } else {
+            Show::All.nothing()
+        },
     )
 }
 fn tweak_icon(tweak: &Tweak) -> &'static str {
@@ -325,7 +396,8 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
         }
         let text = tweak.state_name(now).to_owned();
         let name = format!("{}: {text}{note}", tweak.title);
-        controls.push(Control::combo(text, 230, Cmd::PickTweak(id)).named(name));
+        let width = list_width(&[&text], 230, 320);
+        controls.push(Control::combo(text, width, Cmd::PickTweak(id)).named(name));
     }
     if blocked.is_some() {
         controls = controls.into_iter().map(|c| c.enabled(false)).collect();
@@ -397,6 +469,7 @@ fn software_card(
         if !text.is_empty() {
             controls.push(
                 Control::button(text, glyph, Cmd::Software(task, &item.id))
+                    .at_least(108)
                     .named(format!("{text}: {}", item.name))
                     .enabled(work.is_none()),
             );
@@ -441,8 +514,13 @@ fn plans(data: &Snapshot) -> Vec<Item> {
         let mut controls = Vec::new();
         if !plan.drift.is_empty() {
             controls.push(
-                Control::button("Reparar", "\u{E90F}", Cmd::Repair(plan.id))
-                    .named(format!("Reparar o processador em {}", plan.name)),
+                // The name says which way the values go: from Winhance to Windows.
+                Control::button("Repor no Windows", "\u{E90F}", Cmd::Repair(plan.id))
+                    .named(format!(
+                        "Repor no Windows os valores guardados do processador em {}",
+                        plan.name
+                    ))
+                    .hint(REPAIR_HINT),
             );
         }
         if !active {
@@ -474,7 +552,7 @@ fn plans(data: &Snapshot) -> Vec<Item> {
             warning: if plan.drift.is_empty() {
                 String::new()
             } else {
-                format!("Diferente do guardado: {}", plan.drift.join(", "))
+                plan.drift.join("\n")
             },
             controls,
         }));
@@ -488,7 +566,7 @@ fn plans(data: &Snapshot) -> Vec<Item> {
     items.push(switch(
         "\u{E72C}",
         "Manter os valores guardados",
-        "Volta a aplicar os valores guardados ao mudar de plano e corrige o processador se algo os alterar",
+        "Repõe os valores ao mudar de plano e protege os mínimos do processador e dos núcleos no plano ativo",
         data.prefs.enabled("ReapplySavedPowerValues"),
         Cmd::Preference("ReapplySavedPowerValues"),
     ));
@@ -535,7 +613,10 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
         };
         card.map(|card| (entry.section(), card))
     });
-    grouped(cards, "Nenhuma definição corresponde à pesquisa.")
+    grouped(
+        cards,
+        "Nenhuma definição corresponde à pesquisa. Prima Esc para a apagar.",
+    )
 }
 
 /// These options do not belong to a plan, so the card says so.
@@ -624,6 +705,18 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
             );
         }
     }
+    // Both sides get the same width, wide enough for the longer value.
+    let shown: Vec<String> = [true, false]
+        .iter()
+        .filter_map(|ac| setting.side(*ac))
+        .map(|value| setting.label(Some(value)))
+        .collect();
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let field = if setting.modes.is_empty() {
+        FIELD
+    } else {
+        list_width(&shown, FIELD, 280)
+    };
     for (ac, caption) in [(true, "Na corrente"), (false, "Na bateria")] {
         let Some(value) = setting.side(ac) else {
             continue;
@@ -644,7 +737,7 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
             .named(format!("{name}, de 0 a {max} {}", setting.unit()))
         } else {
             let text = setting.label(Some(value));
-            Control::combo(text.clone(), FIELD, Cmd::Choose(plan, setting.id, ac))
+            Control::combo(text.clone(), field, Cmd::Choose(plan, setting.id, ac))
                 .named(format!("{name}: {text}"))
         };
         controls.push(if data.battery {
@@ -659,7 +752,7 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
         detail: entry.detail.clone(),
         pills,
         warning: difference(setting, &data.saved)
-            .map(|old| format!("O Windows alterou este valor. Guardado: {old}"))
+            .map(|text| sentence(&text))
             .unwrap_or_default(),
         controls,
     }
@@ -722,6 +815,73 @@ fn screens(data: &Snapshot) -> Vec<Item> {
     items
 }
 
+const LAST_KEY: [&str; keys::COUNT] = [
+    "Última tecla recebida: F1",
+    "Última tecla recebida: F2",
+    "Última tecla recebida: F3",
+    "Última tecla recebida: F4",
+    "Última tecla recebida: F5",
+    "Última tecla recebida: F6",
+    "Última tecla recebida: F7",
+    "Última tecla recebida: F8",
+    "Última tecla recebida: F9",
+    "Última tecla recebida: F10",
+    "Última tecla recebida: F11",
+    "Última tecla recebida: F12",
+];
+fn function_keys(data: &Snapshot) -> Vec<Item> {
+    let config = keys::Config::read(&data.prefs.data);
+    let tray = unsafe { FindWindowW(w!("WinhanceRustResidentV1"), std::ptr::null()) };
+    let (tone, state) = match keys::last(tray) {
+        _ if tray.is_null() => (Tone::Warn, "Ícone fechado"),
+        Some(index) => (Tone::Good, LAST_KEY[index]),
+        None => (Tone::Plain, "Nenhuma tecla recebida ainda"),
+    };
+    let row = |(index, action): (usize, &Option<keys::Action>)| {
+        let key = keys::name(index);
+        let text = match action {
+            Some(action) => action.label(),
+            None => format!("Tecla original ({key})"),
+        };
+        let glyph = action.as_ref().map_or("\u{E765}", keys::Action::glyph);
+        let control = Control::combo(text.clone(), 0, Cmd::Key(index))
+            .named(format!("Tecla {key}: {text}"))
+            .glyph(glyph)
+            .enabled(config.enabled);
+        (key, control)
+    };
+    vec![
+        switch(
+            "\u{E765}",
+            "Usar as teclas escolhidas",
+            "Com Ctrl, Alt, Shift ou Windows, as teclas continuam a fazer o mesmo de sempre, como Alt+F4",
+            config.enabled,
+            Cmd::KeysToggle,
+        ),
+        Item::Group("Teclas F1 a F12".into()),
+        Item::Keys(config.keys.iter().enumerate().map(row).collect()),
+        Item::Group("Todas de uma vez".into()),
+        Item::Card(Card {
+            icon: "\u{E7F8}",
+            title: "Disposição de portátil".into(),
+            detail: "Ecrã, brilho, som, captura, tecla Windows, painel tátil e Claude. A F4 fica como está"
+                .into(),
+            controls: vec![
+                Control::button("Usar sugestão", "\u{E73E}", Cmd::KeysAll(true)),
+                Control::button("Repor originais", "\u{E7A7}", Cmd::KeysAll(false)),
+            ],
+            ..Default::default()
+        }),
+        Item::Card(Card {
+            icon: "\u{E946}",
+            title: "Se uma tecla não responder".into(),
+            pills: vec![(tone, state)],
+            detail: "O ícone do Winhance junto ao relógio tem de estar aberto. Em alguns portáteis é preciso premir também Fn, ou trocar o modo das teclas com Fn+Esc"
+                .into(),
+            ..Default::default()
+        }),
+    ]
+}
 fn automation(data: &Snapshot) -> Vec<Item> {
     let rules = match &data.rules {
         Ok(rules) => rules.clone(),
@@ -895,9 +1055,16 @@ fn preferences(data: &Snapshot, light: bool) -> Vec<Item> {
             Cmd::Export(None),
         ),
         (
+            "\u{E8B7}",
+            "Cópia para outro PC",
+            "Inclui perfis, atalhos do ícone, teclas e automação. Pode conter caminhos de aplicações",
+            "Criar cópia…",
+            Cmd::PortableBackup,
+        ),
+        (
             "\u{E8E5}",
             "Importar",
-            "Substitui os perfis incluídos no ficheiro. As outras preferências mantêm-se",
+            "Associe os planos em falta aos deste PC e confirme os perfis a substituir",
             "Importar…",
             Cmd::Import,
         ),
@@ -913,7 +1080,7 @@ fn preferences(data: &Snapshot, light: bool) -> Vec<Item> {
             icon,
             title: title.into(),
             detail: detail.into(),
-            controls: vec![Control::button(button, "", cmd)],
+            controls: vec![Control::button(button, "", cmd).at_least(112)],
             ..Default::default()
         }));
     }
@@ -954,12 +1121,109 @@ mod tests {
         let data = sample();
         for page in [Page::Energy, Page::Processor] {
             let found = content(page, &data, " NÚCLEOS ", false);
-            assert_eq!(cards(&found).len(), 2);
+            let read = (
+                data.active,
+                data.editing,
+                data.settings.len(),
+                data.plans.len(),
+            );
+            assert_eq!(cards(&found).len(), 2, "{page:?} {read:?}");
         }
         let none = content(Page::Energy, &data, "zzz", false);
         assert!(matches!(none.as_slice(), [Item::Empty(_)]));
     }
 
+    #[test]
+    fn lists_grow_with_their_longest_value_within_limits() {
+        assert_eq!(list_width(&["Nunca"], 190, 270), 190);
+        let long = "Tendência de poupança de energia na reprodução de vídeo";
+        assert_eq!(list_width(&["Nunca", long], 190, 270), 270);
+        let middle = list_width(&["Eficiente agressivo no garantido"], 190, 270);
+        assert!((230..270).contains(&middle), "{middle}");
+    }
+    #[test]
+    fn texts_are_portuguese_of_portugal_in_sentence_case() {
+        // extras/polish_rust_texts.py has to run after the lists are exported again.
+        let mut texts: Vec<&str> = Vec::new();
+        for tweak in tweaks::all() {
+            texts.extend([&*tweak.title, &*tweak.detail, &*tweak.group]);
+            texts.extend(tweak.names().map(|(_, name)| name));
+        }
+        for entry in catalog::all() {
+            texts.extend([&*entry.title, &*entry.detail, &*entry.group]);
+            texts.extend(entry.options.iter().map(|(_, name)| &**name));
+        }
+        let brazilian = ["xib", "Padrão", "ompartilh", "0ms", "1ms"];
+        for text in &texts {
+            assert!(!brazilian.iter().any(|word| text.contains(word)), "{text}");
+        }
+        for title in [
+            "Disco rígido",
+            "Menu de contexto",
+            "Mostrar pasta Documentos",
+        ] {
+            assert!(texts.contains(&title), "{title}");
+        }
+    }
+    #[test]
+    fn the_two_short_lists_hold_exactly_the_options_that_differ() {
+        let mut app = view(sample());
+        (app.page, app.tab) = (Page::System, 0);
+        let titles = |app: &App| -> Vec<String> {
+            cards(&build(app)).iter().map(|c| c.title.clone()).collect()
+        };
+        let all = titles(&app);
+        // One option with a recommendation and a different state to start with.
+        let tweak = tweaks::all()
+            .iter()
+            .find(|t| {
+                let both = t.recommended.is_some() && t.default.is_some();
+                t.page == Place::Games && both && t.recommended != t.default
+            })
+            .expect("an option whose recommendation is not the default");
+        let (wanted, start) = (tweak.recommended.unwrap(), tweak.default.unwrap());
+        for (show, state, listed) in [
+            (Show::Advice, start, true),
+            (Show::Advice, wanted, false),
+            (Show::Changed, wanted, true),
+            (Show::Changed, start, false),
+        ] {
+            app.data.tweaks.pretend(&tweak.id, state);
+            app.show = show;
+            let short = titles(&app);
+            assert_eq!(short.contains(&tweak.title), listed, "{show:?} {state}");
+            assert!(short.iter().all(|title| all.contains(title)));
+            let pill = if show == Show::Advice { "Recomendado" } else { "Predefinição" };
+            for card in cards(&build(&app)) {
+                assert!(!card.pills.iter().any(|(_, text)| *text == pill), "{}", card.title);
+            }
+        }
+        // The choice also narrows a search, and an empty list says why.
+        app.search = tweak.title.to_lowercase();
+        assert!(titles(&app).is_empty());
+        app.search.clear();
+        app.data.tweaks = Default::default();
+        assert!(matches!(build(&app).as_slice(), [Item::Empty(text)] if text.contains("alterada")));
+    }
+    #[test]
+    fn a_plan_that_windows_changed_says_which_way_the_repair_goes() {
+        let mut data = sample();
+        let line = "Estado mínimo do processador: o Windows tem 5% e o valor guardado é 0% (corrente)";
+        data.plans[0].drift = vec![line.into()];
+        let items = plans(&data);
+        let card = cards(&items)[0];
+        assert_eq!(card.warning, line);
+        let repair = card.controls.iter().find(|c| matches!(c.cmd, Cmd::Repair(_))).unwrap();
+        assert_eq!(repair.text, "Repor no Windows");
+        assert!(repair.name.contains("no Windows os valores guardados"));
+        assert!(repair.hint.contains("Escreve no Windows") && repair.hint.contains("não mudam"));
+        // A plan without a difference has no such button.
+        data.plans[0].drift.clear();
+        let items = plans(&data);
+        assert!(!cards(&items)[0].controls.iter().any(|c| matches!(c.cmd, Cmd::Repair(_))));
+        assert_eq!(sentence("o Windows tem 5%"), "O Windows tem 5%");
+        assert_eq!(sentence(""), "");
+    }
     #[test]
     fn every_control_has_a_spoken_name() {
         let mut data = sample();
@@ -998,6 +1262,7 @@ mod tests {
             notice: None,
             tab: 0,
             filter: Filter::All,
+            show: Show::All,
             apps: Default::default(),
             explorer: false,
         }

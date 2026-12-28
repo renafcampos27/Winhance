@@ -2,7 +2,7 @@
 //! plans, rules and options modules, which verify and save.
 use super::*;
 use crate::model::{Screen, Snapshot};
-use crate::pages::{FILTERS, Page};
+use crate::pages::{self, FILTERS, Page};
 use crate::rules::Change;
 use crate::software::{self, Event, Task, Way};
 use crate::theme::Tone;
@@ -38,6 +38,10 @@ pub enum Cmd {
     PickTweak(&'static str),
     RestartExplorer,
     PickFilter,
+    /// Which options a page lists: all, or only those that differ.
+    PickShow,
+    /// The list of keyboard shortcuts.
+    Help,
     Software(Task, &'static str),
     /// The background lists or an installation have news.
     AppNews,
@@ -52,12 +56,18 @@ pub enum Cmd {
     RulePlan(Option<bool>),
     RuleLevel,
     RuleApp(usize),
+    /// What one function key does.
+    Key(usize),
+    KeysToggle,
+    /// The suggested layout, or every original key again.
+    KeysAll(bool),
     AddOpen,
     AddFile,
     Theme,
     Startup,
     Slot(usize),
     Export(Option<Guid>),
+    PortableBackup,
     Import,
     Recover,
 }
@@ -102,6 +112,9 @@ impl Cmd {
                 | Self::Choose(..)
                 | Self::PickTweak(_)
                 | Self::PickFilter
+                | Self::PickShow
+                | Self::Help
+                | Self::Key(_)
                 | Self::Quick
                 | Self::More
         )
@@ -159,6 +172,19 @@ fn simulate(main: HWND, cmd: &Cmd) {
     if let Cmd::Tweak(id, state) = cmd {
         with(|app| app.data.tweaks.pretend(id, *state));
         notice(Tone::Good, format!("Simulado: {id} = {state}"));
+        refresh_window(main, true);
+    }
+    if matches!(cmd, Cmd::KeysAll(_) | Cmd::KeysToggle) {
+        with(|app| {
+            let mut config = keys::Config::read(&app.data.prefs.data);
+            match cmd {
+                Cmd::KeysAll(true) => config.keys = keys::Config::suggestion(),
+                Cmd::KeysAll(false) => config.keys = Default::default(),
+                _ => config.enabled = !config.enabled,
+            }
+            app.data.prefs.data[keys::KEY] = config.value();
+        });
+        notice(Tone::Good, "Simulado".into());
         refresh_window(main, true);
     }
 }
@@ -343,7 +369,7 @@ fn export(main: HWND, plan: Option<Guid>) -> Result<Outcome, String> {
     let path = preferences_path()?;
     Ok(finished(match plan {
         Some(plan) => options::export_plan(main, &path, plan)?,
-        None => options::export_all(main, &path)?,
+        None => options::export_all(main, &path, false)?,
     }))
 }
 
@@ -356,6 +382,8 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
                 app.page = page;
                 app.tab = 0;
                 app.search.clear();
+                // Another page starts with everything, so nothing seems to be missing.
+                app.show = pages::Show::All;
             });
         }
         Cmd::Tab(tab) => {
@@ -404,6 +432,13 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             let items = FILTERS.map(|filter| choice(filter.name(), filter == now));
             if let Some(index) = ui::menu(main, anchor, false, &items) {
                 with(|app| app.filter = FILTERS[index]);
+            }
+        }
+        Cmd::PickShow => {
+            let now = with(|app| app.show);
+            let items = pages::SHOWS.map(|show| choice(show.name(), show == now));
+            if let Some(index) = ui::menu(main, anchor, false, &items) {
+                with(|app| app.show = pages::SHOWS[index]);
             }
         }
         Cmd::Software(task, id) => return software_task(main, task, id),
@@ -549,6 +584,41 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
                 return execute(main, Cmd::Rule(Change::AppPlan(index, plan)), anchor);
             }
         }
+        Cmd::Key(index) => return pick_key(main, anchor, index),
+        Cmd::KeysToggle => {
+            let on = save_keys(|config| config.enabled = !config.enabled)?.enabled;
+            let text = if on {
+                "As teclas escolhidas estão a funcionar."
+            } else {
+                "Todas as teclas voltaram ao normal. As escolhas ficam guardadas."
+            };
+            return keys_done(text.into(), on);
+        }
+        Cmd::KeysAll(suggested) => {
+            let now = with(|app| keys::Config::read(&app.data.prefs.data)).keys;
+            let text = if suggested {
+                "Usar a disposição de portátil? Substitui as escolhas que tem agora."
+            } else {
+                "Repor todas as teclas originais? As escolhas que tem agora são apagadas."
+            };
+            if now.iter().any(Option::is_some) && !options::confirm(main, text) {
+                return Ok(Outcome::Nothing);
+            }
+            save_keys(|config| {
+                config.keys = if suggested {
+                    config.enabled = true;
+                    keys::Config::suggestion()
+                } else {
+                    Default::default()
+                };
+            })?;
+            let text = if suggested {
+                "A disposição de portátil está em uso."
+            } else {
+                "Todas as teclas voltaram a ser as originais."
+            };
+            return keys_done(text.into(), suggested);
+        }
         Cmd::AddOpen => {
             let known = with(|app| app.data.rules.clone())?.apps;
             let open: Vec<_> = rules::open_apps()
@@ -599,12 +669,87 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             }
         }
         Cmd::Export(plan) => return export(main, plan),
-        Cmd::Import => return Ok(finished(options::import(main, &preferences_path()?)?)),
+        Cmd::PortableBackup => {
+            return Ok(finished(options::export_all(
+                main,
+                &preferences_path()?,
+                true,
+            )?));
+        }
+        Cmd::Import => {
+            return Ok(finished(options::import(
+                main,
+                anchor,
+                &preferences_path()?,
+            )?));
+        }
         Cmd::Recover => return Ok(finished(options::recover(main, &preferences_path()?)?)),
         Cmd::Quick => return quick(main, anchor),
         Cmd::More => return more(main, anchor),
+        Cmd::Help => help(main),
     }
     Ok(Outcome::Redraw)
+}
+
+/// The tray takes the new keys as soon as they are saved.
+fn save_keys(change: impl FnOnce(&mut keys::Config)) -> Result<keys::Config, String> {
+    let path = preferences_path()?;
+    let mut edit = editor::Edit::open(&path)?;
+    let mut config = keys::Config::read(&edit.prefs.data);
+    change(&mut config);
+    edit.prefs.data[keys::KEY] = config.value();
+    edit.persist(&path, || true)?;
+    plans::schedule_check();
+    Ok(config)
+}
+fn keys_done(text: String, needed: bool) -> Result<Outcome, String> {
+    let tray = unsafe { FindWindowW(w!("WinhanceRustResidentV1"), null()) };
+    if needed && tray.is_null() {
+        return Err(format!(
+            "{text} Só funcionam com o ícone do Winhance aberto. Feche e volte a abrir o Winhance."
+        ));
+    }
+    Ok(Outcome::Done(text))
+}
+fn pick_key(main: HWND, anchor: HWND, index: usize) -> Result<Outcome, String> {
+    let key = keys::name(index);
+    let config = with(|app| keys::Config::read(&app.data.prefs.data));
+    let now = config.keys.get(index).ok_or("Tecla desconhecida")?.clone();
+    let mut items = vec![
+        choice(format!("Tecla original ({key})"), now.is_none()),
+        choice("", false),
+    ];
+    let actions = keys::ACTIONS.iter();
+    items.extend(actions.map(|row| choice(row.2, now.as_ref() == Some(&row.0))));
+    items.push(choice("", false));
+    let own = matches!(now, Some(keys::Action::Open(_)));
+    if let Some(action) = now.as_ref().filter(|_| own) {
+        items.push(choice(action.label(), true));
+    }
+    items.push(choice("Abrir outra aplicação…", false));
+    let last = items.len() - 1;
+    let next = match ui::menu(main, anchor, false, &items) {
+        None => return Ok(Outcome::Nothing),
+        Some(0) => None,
+        Some(picked) if picked == last => match rules::browse(main)? {
+            Some(path) => Some(keys::Action::Open(path)),
+            None => return Ok(Outcome::Nothing),
+        },
+        Some(picked) => match keys::ACTIONS.get(picked - 2) {
+            Some(row) => Some(row.0.clone()),
+            None => return Ok(Outcome::Nothing),
+        },
+    };
+    if next == now {
+        return Ok(Outcome::Nothing);
+    }
+    let text = match &next {
+        Some(action) => format!("{key}: {}.", action.label()),
+        None => format!("{key}: voltou a ser a tecla original."),
+    };
+    let needed = next.is_some();
+    save_keys(|config| config.keys[index] = next)?;
+    keys_done(text, needed)
 }
 
 fn software_task(main: HWND, task: Task, id: &str) -> Result<Outcome, String> {
@@ -751,6 +896,30 @@ fn quick(main: HWND, anchor: HWND) -> Result<Outcome, String> {
     }
 }
 
+pub const SHORTCUTS: &str = "\
+Ctrl+1 a Ctrl+9 e Ctrl+0\tAbrir uma das dez primeiras páginas\n\
+Ctrl+vírgula\tAbrir as Definições\n\
+Ctrl+Tab\tSecção seguinte da página (com Shift, a anterior)\n\
+Ctrl+F\tPesquisar na página\n\
+Esc\tApagar a pesquisa ou repor o número que estava\n\
+Seta para cima ou para baixo\tAumentar ou diminuir um número\n\
+Enter\tGravar um número ou usar o botão escolhido\n\
+Page Up e Page Down\tPercorrer a página\n\
+Ctrl+Home e Ctrl+End\tIr para o início ou para o fim da página\n\
+F5\tLer tudo outra vez\n\
+F1\tMostrar esta lista";
+fn help(main: HWND) {
+    // A tab is too narrow for two columns here, so each line gets a dash.
+    let text = SHORTCUTS.replace('\t', "  —  ");
+    unsafe {
+        MessageBoxW(
+            main,
+            wide(&text).as_ptr(),
+            w!("Atalhos de teclado"),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
 fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
     let mut items = vec![
         choice(format!("Versão {}", options::VERSION), false),
@@ -759,6 +928,7 @@ fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
         choice("Histórico de energia", false),
         choice("Histórico de opções e aplicações", false),
         choice("Comparar os planos com o Windows…", false),
+        choice("Atalhos de teclado\tF1", false),
         choice("", false),
         choice("Sair do Winhance e fechar o ícone", false),
     ];
@@ -780,7 +950,8 @@ fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
             options::open_target(main, log.to_str().ok_or("Caminho inválido")?)?;
         }
         Some(5) => review::show(main)?,
-        Some(7) => unsafe {
+        Some(6) => help(main),
+        Some(8) => unsafe {
             let tray = FindWindowW(w!("WinhanceRustResidentV1"), null());
             if !tray.is_null() {
                 PostMessageW(tray, WM_CLOSE, 0, 0);

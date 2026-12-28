@@ -3,6 +3,8 @@
 mod automation;
 mod display;
 mod history;
+#[allow(dead_code)]
+mod keys;
 mod power;
 mod preferences;
 mod runtime;

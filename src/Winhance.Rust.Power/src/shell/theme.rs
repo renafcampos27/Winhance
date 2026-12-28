@@ -39,7 +39,7 @@ pub struct Palette {
     pub bad: u32,
     pub bad_back: u32,
     pub pill: u32,
-    pub sections: [u32; 10],
+    pub sections: [u32; 11],
 }
 
 const DARK: Palette = Palette {
@@ -65,8 +65,8 @@ const DARK: Palette = Palette {
     bad_back: 0x442726,
     pill: 0x3e3e3e,
     sections: [
-        0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0x8fd16f, 0xff9a9a, 0xff9fd0, 0x7fc4ff,
-        0xbdbdbd,
+        0x60cdff, 0xffc83d, 0xb8a4ff, 0x5fd6b0, 0xff9f7a, 0x6fd3e3, 0x8fd16f, 0xff9a9a, 0xff9fd0,
+        0x7fc4ff, 0xbdbdbd,
     ],
 };
 const LIGHT: Palette = Palette {
@@ -92,8 +92,8 @@ const LIGHT: Palette = Palette {
     bad_back: 0xfde7e9,
     pill: 0xefefef,
     sections: [
-        0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x3b6e1a, 0xa4262c, 0xa8327a, 0x00639c,
-        0x5a5a5a,
+        0x005fb8, 0x8f6200, 0x6246c4, 0x0a7355, 0xb5451b, 0x0b6a7a, 0x3b6e1a, 0xa4262c, 0xa8327a,
+        0x00639c, 0x5a5a5a,
     ],
 };
 
@@ -166,7 +166,7 @@ fn high_contrast() -> Option<Palette> {
             bad: ink,
             bad_back: back,
             pill: back,
-            sections: [ink; 10],
+            sections: [ink; 11],
         })
     }
 }
@@ -275,15 +275,38 @@ pub struct Canvas {
     left: i32,
     top: i32,
     dpi: i32,
+    /// Units that stand for the last pixel column and row. Rounding to units
+    /// and back can be one pixel off, which would cut the border of a control.
+    whole: Option<(i32, i32)>,
 }
 impl Canvas {
     fn px(&self, r: Rect) -> RECT {
-        RECT {
+        let (right, bottom) = (r.x + r.w, r.y + r.h);
+        let mut area = RECT {
             left: scale(r.x, self.dpi) - self.left,
             top: scale(r.y, self.dpi) - self.top,
-            right: scale(r.x + r.w, self.dpi) - self.left,
-            bottom: scale(r.y + r.h, self.dpi) - self.top,
+            right: scale(right, self.dpi) - self.left,
+            bottom: scale(bottom, self.dpi) - self.top,
+        };
+        if let Some((width, height)) = self.whole {
+            if right == width {
+                area.right = self.width;
+            }
+            if bottom == height {
+                area.bottom = self.height;
+            }
         }
+        area
+    }
+    /// A shape given in pixels of the window, for what follows the pointer.
+    pub fn round_px(&self, r: RECT, color: u32) {
+        let area = RECT {
+            left: r.left - self.left,
+            top: r.top - self.top,
+            right: r.right - self.left,
+            bottom: r.bottom - self.top,
+        };
+        self.shape(area, (r.right - r.left) as f32 / 2.0, color);
     }
     pub fn fill(&self, r: Rect, color: u32) {
         self.shape(self.px(r), 0.0, color);
@@ -375,6 +398,20 @@ fn blend(back: u32, front: u32, cover: f32) -> u32 {
 
 /// Paints one pixel area through a buffer, so nothing flickers.
 pub fn buffered(dc: HDC, area: RECT, dpi: i32, draw: impl FnOnce(&Canvas)) {
+    paint_buffer(dc, area, dpi, None, draw);
+}
+/// For one control. Its size in units reaches the last pixel on every side.
+pub fn buffered_whole(dc: HDC, area: RECT, dpi: i32, draw: impl FnOnce(&Canvas)) {
+    let whole = (unscale(area.right, dpi), unscale(area.bottom, dpi));
+    paint_buffer(dc, area, dpi, Some(whole), draw);
+}
+fn paint_buffer(
+    dc: HDC,
+    area: RECT,
+    dpi: i32,
+    whole: Option<(i32, i32)>,
+    draw: impl FnOnce(&Canvas),
+) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     if width <= 0 || height <= 0 {
         return;
@@ -406,6 +443,7 @@ pub fn buffered(dc: HDC, area: RECT, dpi: i32, draw: impl FnOnce(&Canvas)) {
             left: area.left,
             top: area.top,
             dpi,
+            whole,
         });
         BitBlt(
             dc, area.left, area.top, width, height, memory, 0, 0, SRCCOPY,
@@ -489,6 +527,30 @@ pub fn dialog_start(h: HWND, controls: &[i32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_control_is_drawn_up_to_its_last_pixel_at_every_scale() {
+        // 237 pixels at 125 percent are 190 units, and 190 units are 238 pixels.
+        for dpi in [96, 120, 144, 168, 192] {
+            for pixels in 30..400 {
+                let (w, h) = (unscale(pixels, dpi), unscale(40, dpi));
+                let c = Canvas {
+                    dc: null_mut(),
+                    bits: null_mut(),
+                    width: pixels,
+                    height: 40,
+                    left: 0,
+                    top: 0,
+                    dpi,
+                    whole: Some((w, h)),
+                };
+                let all = c.px(Rect::new(0, 0, w, h));
+                assert_eq!((all.right, all.bottom), (pixels, 40), "{pixels} at {dpi}");
+                let ring = c.px(Rect::new(w - 2, 0, 2, h));
+                assert_eq!(ring.right, pixels);
+                assert!(c.px(Rect::new(0, 0, w - 27, h)).right < pixels);
+            }
+        }
+    }
     fn luminance(rgb: u32) -> f64 {
         let part = |shift: u32| {
             let c = f64::from(rgb >> shift & 255) / 255.0;

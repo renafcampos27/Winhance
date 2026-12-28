@@ -207,9 +207,15 @@ impl Tray {
     }
 
     pub fn notify(&self, title: &str, message: &str) {
+        self.balloon(title, message, NIIF_ERROR);
+    }
+    pub fn inform(&self, title: &str, message: &str) {
+        self.balloon(title, message, NIIF_INFO | NIIF_NOSOUND);
+    }
+    fn balloon(&self, title: &str, message: &str, kind: u32) {
         let mut data = self.icon_data();
         data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_ERROR | NIIF_RESPECT_QUIET_TIME;
+        data.dwInfoFlags = kind | NIIF_RESPECT_QUIET_TIME;
         copy_wide(title, &mut data.szInfoTitle);
         copy_wide(message, &mut data.szInfo);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -424,14 +430,24 @@ unsafe extern "system" fn window_proc(
             _ => return 0,
         },
         m if m == WM_APP + 17 => Some(Event::Edited),
+        m if m == WM_APP + 18 => Some(Event::BindingsChanged),
         WM_CLOSE => Some(Event::Close),
         WM_TIMER => Some(Event::Retry(wparam)),
         MONITOR_ARRIVED => Some(Event::MonitorArrived),
+        WM_HOTKEY => crate::keys::index_of(wparam).map(Event::Key),
+        crate::keys::PRESSED => Some(Event::Key(wparam)),
         crate::watch::FOREGROUND => Some(Event::Foreground(wparam as u32)),
         crate::watch::EXITED => Some(Event::Exited(wparam as u32)),
         WM_POWERBROADCAST if wparam == PBT_APMSUSPEND as usize => Some(Event::Suspended),
         WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC as usize => Some(Event::Resumed),
-        WM_POWERBROADCAST if wparam == PBT_POWERSETTINGCHANGE as usize => Some(Event::PowerChanged),
+        // Sample only on Windows notifications. Battery percentage and plan events may
+        // arrive alongside the AC/DC event. The resident de-duplicates the source.
+        WM_POWERBROADCAST
+            if wparam == PBT_POWERSETTINGCHANGE as usize
+                || wparam == PBT_APMPOWERSTATUSCHANGE as usize =>
+        {
+            Some(Event::PowerChanged(super::power_source().0))
+        }
         msg if Some(&msg) == TASKBAR_CREATED.get() => Some(Event::TaskbarCreated),
         _ => None,
     };
@@ -446,18 +462,33 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-pub fn pump(receiver: Receiver<Event>, mut handle: impl FnMut(Event) -> bool) -> io::Result<()> {
+pub(super) fn pump(receiver: Receiver<Event>, resident: &mut super::Resident) -> io::Result<()> {
     let mut msg = MSG::default();
     loop {
-        match unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } {
-            -1 => return Err(io::Error::last_os_error()),
-            0 => return Ok(()),
-            _ => unsafe {
+        match resident.guard.wait() {
+            Ok(true) => {
+                if !resident.handle(Event::CpuChanged) {
+                    return Ok(());
+                }
+            }
+            Ok(false) => {}
+            Err(e) if resident.guard.plan().is_some() => {
+                resident.guard.pause();
+                crate::history::record(&format!("Proteção da CPU interrompida · {e}"));
+            }
+            Err(e) => return Err(e),
+        }
+        // Peek also dispatches synchronous messages. Never block here after a key signal.
+        if unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                return Ok(());
+            }
+            unsafe {
                 DispatchMessageW(&msg);
-            },
+            }
         }
         while let Ok(event) = receiver.try_recv() {
-            if !handle(event) {
+            if !resident.handle(event) {
                 return Ok(());
             }
         }
@@ -474,9 +505,19 @@ mod click_tests {
         for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP] {
             unsafe { window_proc(null_mut(), ICON_MESSAGE, 0, message as isize) };
         }
+        // A hotkey, the keyboard filter and a hotkey that is not ours.
+        for (message, value) in [
+            (WM_HOTKEY, 0x104),
+            (crate::keys::PRESSED, 11),
+            (WM_HOTKEY, 1),
+        ] {
+            unsafe { window_proc(null_mut(), message, value, 0) };
+        }
         WINDOW_EVENTS.with(|current| current.replace(before));
         assert!(matches!(events.try_recv(), Ok(Event::Open)));
         assert!(matches!(events.try_recv(), Ok(Event::Menu)));
+        assert!(matches!(events.try_recv(), Ok(Event::Key(4))));
+        assert!(matches!(events.try_recv(), Ok(Event::Key(11))));
         assert!(events.try_recv().is_err());
     }
 }

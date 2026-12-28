@@ -200,9 +200,19 @@ fn activate_values(io: &mut impl PowerIo, scheme: Guid) -> Result<(), String> {
 }
 
 fn apply(io: &mut impl PowerIo, scheme: Guid, entries: &[Entry], pt: bool) -> Result<(), String> {
-    if entries.is_empty() {
-        return Ok(());
-    }
+    apply_checked(io, scheme, entries, pt, false, || Ok(()))
+}
+
+// Keep the original values until both Windows and the preferences file agree.
+// The optional retry is for a plan activation only. It never retries a file save.
+fn apply_checked(
+    io: &mut impl PowerIo,
+    scheme: Guid,
+    entries: &[Entry],
+    pt: bool,
+    retry_write: bool,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let previous: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -218,6 +228,7 @@ fn apply(io: &mut impl PowerIo, scheme: Guid, entries: &[Entry], pt: bool) -> Re
         })
         .collect::<Result<_, _>>()?;
     let mut attempted = Vec::new();
+    let mut may_retry = retry_write;
     let result = (|| {
         for &(entry, old) in &previous {
             if old == entry.value {
@@ -226,28 +237,52 @@ fn apply(io: &mut impl PowerIo, scheme: Guid, entries: &[Entry], pt: bool) -> Re
             require_active(io, scheme)?;
             // A provider can return an error after making the write.
             attempted.push((entry, old));
-            io.write(scheme, entry.key, entry.value)
-                .map_err(|code| format!("{}: could not write (Windows {code}).", entry.name))?;
+            if let Err(first) = io.write(scheme, entry.key, entry.value) {
+                let failed = |code| format!("{} · falha ao escrever (Windows {code}).", entry.name);
+                if !may_retry {
+                    return Err(failed(first));
+                }
+                may_retry = false;
+                // The driver can report failure after changing the value.
+                require_active(io, scheme)?;
+                if read_back(io, scheme, entry)? != entry.value {
+                    require_active(io, scheme)?;
+                    io.write(scheme, entry.key, entry.value).map_err(failed)?;
+                }
+            }
         }
         if attempted.is_empty() {
-            return require_active(io, scheme);
+            require_active(io, scheme)?;
+            return save();
         }
         // Confirm the applied plan. Reading between the write and activation
         // can still report the old value.
         activate_values(io, scheme)?;
-        let mut retry = Vec::new();
-        for &(entry, old) in &previous {
-            let actual = read_back(io, scheme, entry)?;
-            if actual != entry.value {
-                if entry.retry_cpu_zero && entry.value == 0 {
-                    retry.push((entry, old));
-                } else {
+        // Retry only confirmed resets of a saved zero. A plan selection allows
+        // one additional activation after two resets. Ordinary edits keep their bound.
+        let retries = if retry_write { 2 } else { 1 };
+        for round in 0..=retries {
+            let mut retry = Vec::new();
+            for &(entry, old) in &previous {
+                let actual = read_back(io, scheme, entry)?;
+                if actual == entry.value {
+                    continue;
+                }
+                if !entry.retry_cpu_zero || entry.value != 0 || round == retries {
                     return Err(mismatch(entry, entry.value, actual, pt));
                 }
+                crate::history::record(&format!(
+                    "Plano {scheme} · {} ({}) · Windows {actual}, guardado 0 · repetição {}/{}",
+                    entry.name,
+                    if entry.key.ac { "AC" } else { "DC" },
+                    round + 1,
+                    retries
+                ));
+                retry.push((entry, old));
             }
-        }
-        if !retry.is_empty() {
-            // Retry jointly so both AC/DC values get the same activation.
+            if retry.is_empty() {
+                break;
+            }
             for (entry, old) in retry {
                 require_active(io, scheme)?;
                 if !attempted
@@ -257,27 +292,21 @@ fn apply(io: &mut impl PowerIo, scheme: Guid, entries: &[Entry], pt: bool) -> Re
                     attempted.push((entry, old));
                 }
                 io.write(scheme, entry.key, 0).map_err(|code| {
-                    format!(
-                        "{}: could not retry the minimum (Windows {code}).",
-                        entry.name
-                    )
+                    format!("{} · falha ao repor o mínimo (Windows {code}).", entry.name)
                 })?;
             }
             activate_values(io, scheme)?;
-            for entry in entries {
-                let actual = read_back(io, scheme, entry)?;
-                if actual != entry.value {
-                    return Err(mismatch(entry, entry.value, actual, pt));
-                }
-            }
         }
-        require_active(io, scheme)
+        require_active(io, scheme)?;
+        save()
     })();
 
     if let Err(error) = result {
         let mut rollback_ok = true;
+        // A provider can defer the write until activation. An unchanged read
+        // does not prove that there is no pending value to undo.
         for &(entry, old) in attempted.iter().rev() {
-            rollback_ok &= io.write(scheme, entry.key, old).is_ok();
+            let _ = io.write(scheme, entry.key, old);
         }
         if !attempted.is_empty() && io.active() == Ok(scheme) {
             rollback_ok &= io.activate(scheme).is_ok();
@@ -308,116 +337,156 @@ pub(crate) fn installed(scheme: Guid) -> Result<bool, String> {
     Ok(found)
 }
 
-fn switch_to(
-    io: &mut WindowsPower,
-    scheme: Guid,
-    prefs: &Preferences,
-    cause: &str,
-) -> Result<(), String> {
-    if !prefs.assigned(scheme) {
-        return Err("O plano deste atalho já não está instalado.".into());
-    }
-    activate_installed(io, scheme, prefs, cause)
+#[allow(dead_code)]
+enum Selection {
+    Shortcut,
+    Window { expected: Guid, force: bool },
+    Automatic,
+    Logon,
 }
 
-fn activate_installed(
-    io: &mut WindowsPower,
-    scheme: Guid,
-    prefs: &Preferences,
-    cause: &str,
-) -> Result<(), String> {
-    if !installed(scheme)? {
-        return Err("O plano deste atalho já não está instalado.".into());
-    }
-    let active = io
-        .active()
-        .map_err(|code| format!("Cannot read the active plan (Windows {code})."))?;
-    if active != scheme {
-        io.activate(scheme)
-            .map_err(|code| format!("Cannot activate the plan (Windows {code})."))?;
-    }
-    require_active(io, scheme)?;
-    if active != scheme {
-        crate::history::plan_changed(prefs, active, scheme, cause);
-    }
-    Ok(())
-}
-
-fn apply_profile(io: &mut WindowsPower, scheme: Guid, prefs: &Preferences) -> Result<(), String> {
-    let entries = profile_entries(io, scheme, prefs)?;
-    apply(io, scheme, &entries, prefs.portuguese())
-}
-
-fn profile_entries(
-    io: &WindowsPower,
-    scheme: Guid,
-    prefs: &Preferences,
-) -> Result<Vec<Entry>, String> {
-    if !prefs.enabled("ReapplySavedPowerValues") {
+fn profile_entries(scheme: Guid, prefs: &Preferences, force: bool) -> Result<Vec<Entry>, String> {
+    if !force && (!prefs.enabled("ReapplySavedPowerValues") || prefs.using_backup()) {
         return Ok(Vec::new());
     }
     let Some(profile) = prefs.by_plan("SavedPowerValueProfilesV1", scheme) else {
-        return Ok(Vec::new());
+        return if force {
+            Err("Perfil indisponível".into())
+        } else {
+            Ok(Vec::new())
+        };
     };
-    require_active(io, scheme)?;
-    if !installed(scheme)? {
-        return Err("O plano ativo já não está instalado.".into());
-    }
     let snapshot = Snapshot::deserialize(profile).map_err(|error| error.to_string())?;
     let mut entries = validate(snapshot, scheme)?;
     let battery = has_battery();
     entries.retain(|entry| entry.key.ac || battery);
+    if force && entries.is_empty() {
+        return Err("Sem valores aplicáveis".into());
+    }
     Ok(entries)
 }
 
-pub fn select(path: &Path, plan: &str) -> Result<(), String> {
-    let _guard = lock_edits()?;
-    let scheme = plan.parse()?;
-    let prefs = Preferences::read(path).map_err(|error| error.to_string())?;
-    let mut io = WindowsPower;
-    switch_to(&mut io, scheme, &prefs, "escolhido no ícone")?;
-    let remember = require_active(&io, scheme).and_then(|()| {
-        Preferences::remember(path, scheme)
-            .map_err(|error| format!("Cannot save the last plan: {error}"))
-    });
-    apply_profile(&mut io, scheme, &prefs)?;
-    remember
+fn activate_checked(
+    io: &mut impl PowerIo,
+    before: Guid,
+    plan: Guid,
+    entries: &[Entry],
+    pt: bool,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    require_active(io, before)?;
+    let result = (|| {
+        if before != plan {
+            io.activate(plan)
+                .map_err(|code| format!("Falha ao ativar o plano (Windows {code})."))?;
+        }
+        require_active(io, plan)?;
+        apply_checked(io, plan, entries, pt, true, save)
+    })();
+    if let Err(error) = result {
+        if before == plan {
+            return Err(error);
+        }
+        // Never undo a third party's later plan selection.
+        match io.active() {
+            Ok(id) if id == plan => {
+                let _ = io.activate(before);
+                if io.active() == Ok(before) {
+                    return Err(format!("{error} Plano anterior reposto."));
+                }
+                return Err(format!(
+                    "{error} Não foi possível confirmar a reposição do plano anterior."
+                ));
+            }
+            Ok(id) if id != before => {
+                return Err(format!("{error} Outro plano foi ativado entretanto."));
+            }
+            Err(_) => return Err(format!("{error} Não foi possível confirmar o plano ativo.")),
+            _ => return Err(error),
+        }
+    }
+    Ok(())
 }
 
-/// Automatic changes leave LastSelectedPowerPlanGuid alone, so sign-in still
-/// restores the plan chosen by the user.
+// The caller holds the shared energy edit lock throughout this operation.
+fn activate_installed(
+    path: &Path,
+    plan: Guid,
+    prefs: &Preferences,
+    selection: Selection,
+    cause: &str,
+) -> Result<bool, String> {
+    let assigned = prefs.assigned(plan);
+    if matches!(selection, Selection::Shortcut | Selection::Logon) && !assigned {
+        return Err("O plano deste atalho já não está instalado.".into());
+    }
+    if !installed(plan)? {
+        return Err("Plano indisponível".into());
+    }
+    let remember = assigned && matches!(selection, Selection::Shortcut | Selection::Window { .. });
+    let force = matches!(selection, Selection::Window { force: true, .. });
+    let mut io = WindowsPower;
+    let before = match selection {
+        Selection::Window { expected, .. } => expected,
+        _ => io
+            .active()
+            .map_err(|e| format!("Não foi possível ler o plano atual (Windows {e})."))?,
+    };
+    let entries = profile_entries(plan, prefs, force)?;
+    activate_checked(&mut io, before, plan, &entries, prefs.portuguese(), || {
+        if remember {
+            prefs
+                .remember(path, plan, || WindowsPower.active() == Ok(plan))
+                .map_err(|e| format!("Não foi possível guardar o plano escolhido. {e}"))?;
+        }
+        Ok(())
+    })?;
+    if before != plan {
+        crate::history::plan_changed(prefs, before, plan, cause);
+    }
+    Ok(remember)
+}
+
+pub fn select(path: &Path, plan: &str, cause: &str) -> Result<(), String> {
+    let _guard = lock_edits()?;
+    let prefs = Preferences::read(path).map_err(|error| error.to_string())?;
+    activate_installed(path, plan.parse()?, &prefs, Selection::Shortcut, cause).map(|_| ())
+}
+
 pub fn automate(path: &Path, plan: &str, cause: &str) -> Result<(), String> {
     let _guard = lock_edits()?;
-    let scheme = plan.parse()?;
     let prefs = Preferences::read(path).map_err(|error| error.to_string())?;
-    let mut io = WindowsPower;
-    activate_installed(&mut io, scheme, &prefs, cause)?;
-    apply_profile(&mut io, scheme, &prefs)
+    activate_installed(path, plan.parse()?, &prefs, Selection::Automatic, cause).map(|_| ())
 }
 
 pub fn logon(path: &Path) -> Result<(), String> {
     let _guard = lock_edits()?;
     let prefs = Preferences::read(path).map_err(|error| error.to_string())?;
-    let mut io = WindowsPower;
-    let restore = if prefs.enabled("RestorePowerPlanOnLogon") {
-        match prefs.data["LastSelectedPowerPlanGuid"]
+    if prefs.using_backup() {
+        return Err(
+            "Preferências recuperadas da cópia local. Confirme-as antes de repor o plano.".into(),
+        );
+    }
+    if prefs.enabled("RestorePowerPlanOnLogon")
+        && let Some(value) = prefs.data["LastSelectedPowerPlanGuid"]
             .as_str()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(value) => value
-                .parse()
-                .map_err(String::from)
-                .and_then(|scheme| switch_to(&mut io, scheme, &prefs, "início de sessão")),
-            None => Ok(()),
-        }
-    } else {
+            .filter(|s| !s.trim().is_empty())
+    {
+        return activate_installed(
+            path,
+            value.parse()?,
+            &prefs,
+            Selection::Logon,
+            "início de sessão",
+        )
+        .map(|_| ());
+    }
+    let mut io = WindowsPower;
+    let current = io.active().map_err(|e| format!("Windows {e}"))?;
+    let entries = profile_entries(current, &prefs, false)?;
+    apply_checked(&mut io, current, &entries, prefs.portuguese(), true, || {
         Ok(())
-    };
-    let current = io
-        .active()
-        .map_err(|code| format!("Cannot read the active plan (Windows {code})."))?;
-    apply_profile(&mut io, current, &prefs)?;
-    restore
+    })
 }
 
 #[cfg(test)]
@@ -474,7 +543,8 @@ mod tests {
                 Ok(())
             }
         }
-        fn activate(&mut self, _: Guid) -> Result<(), u32> {
+        fn activate(&mut self, plan: Guid) -> Result<(), u32> {
+            self.active = plan;
             self.activations += 1;
             if let Some(pending) = &mut self.pending {
                 self.values.extend(pending.drain());
@@ -538,6 +608,24 @@ mod tests {
     }
 
     #[test]
+    fn selection_survives_two_resets_but_stops_after_three() {
+        let entries = validate(snapshot(0), scheme()).unwrap();
+        for n in 0..=3 {
+            let mut io = fake(entries[0].key);
+            io.reset_cpu_zero = n;
+            let mut saved = 0;
+            let r = activate_checked(&mut io, scheme(), scheme(), &entries, true, || {
+                saved += 1;
+                Ok(())
+            });
+            assert_eq!(r.is_ok(), n < 3);
+            assert_eq!(saved, usize::from(n < 3));
+            assert_eq!(io.values[&entries[0].key], if n < 3 { 0 } else { 5 });
+            assert_eq!(io.writes.len(), n + 1);
+        }
+    }
+
+    #[test]
     fn saved_zero_is_written_activated_and_verified() {
         let entries = validate(snapshot(0), scheme()).unwrap();
         let mut io = fake(entries[0].key);
@@ -565,6 +653,24 @@ mod tests {
         assert!(apply(&mut io, scheme(), &entries, false).is_err());
         assert!(io.writes.is_empty());
         assert_eq!(io.activations, 0);
+    }
+
+    #[test]
+    fn failed_save_restores_previous_plan_and_deferred_writes() {
+        let entries = validate(snapshot(0), scheme()).unwrap();
+        let mut io = fake(entries[0].key);
+        let before = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".parse().unwrap();
+        io.active = before;
+        io.pending = Some(HashMap::new());
+        let error = activate_checked(&mut io, before, scheme(), &entries, true, || {
+            Err("save blocked".into())
+        })
+        .unwrap_err();
+        assert!(error.contains("save blocked"));
+        assert_eq!(io.active, before);
+        assert_eq!(io.writes, [0, 5]);
+        assert!(io.pending.unwrap().is_empty());
+        assert_eq!(io.values[&entries[0].key], 5);
     }
 
     #[test]

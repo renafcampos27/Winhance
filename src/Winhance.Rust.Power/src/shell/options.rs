@@ -1,3 +1,5 @@
+#[path = "migration.rs"]
+mod migration;
 use super::*;
 use serde_json::{Value, json};
 use std::{
@@ -96,7 +98,13 @@ pub fn saved_rates(p: &preferences::Preferences, id: Guid) -> Vec<(String, u32)>
         .collect()
 }
 fn backup(data: &Value) -> Value {
-    json!({"WinhanceEnergy":1,CPU:data.get(CPU).cloned().unwrap_or(json!({})),HZ:data.get(HZ).cloned().unwrap_or(json!({}))})
+    let profiles = |key: &str| {
+        data.get(key)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
+    json!({"WinhanceEnergy":1,CPU:profiles(CPU),HZ:profiles(HZ)})
 }
 fn merge(data: &mut Value, doc: &Value) -> Result<(), String> {
     if doc["WinhanceEnergy"] != 1 {
@@ -190,7 +198,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.24";
+pub const VERSION: &str = "26.06.12.27.3";
 pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {
@@ -275,19 +283,24 @@ fn outside_settings(path: &Path, target: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn export_all(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
+pub fn export_all(h: HWND, path: &Path, portable: bool) -> Result<Option<&'static str>, String> {
     let Some(target) = picker(h, true, None)? else {
         return Ok(None);
     };
     outside_settings(path, &target)?;
-    let doc = backup(&editor::Edit::open(path)?.prefs.data);
+    let edit = editor::Edit::open(path)?;
+    let mut doc = backup(&edit.prefs.data);
+    if portable {
+        migration::include_shortcuts(&mut doc, &edit.prefs.data)?;
+    }
+    migration::label_profiles(&mut doc)?;
     merge(&mut json!({}), &doc)?;
     let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     winhance_power::storage::write_json_atomic(&target, None, &bytes, || true)
         .map_err(|e| e.to_string())?;
     Ok(Some("Perfis exportados."))
 }
-pub fn import(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
+pub fn import(h: HWND, anchor: HWND, path: &Path) -> Result<Option<&'static str>, String> {
     let mut edit = editor::Edit::open(path)?;
     let Some(source) = picker(h, false, None)? else {
         return Ok(None);
@@ -297,15 +310,23 @@ pub fn import(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
     }
     let doc: Value = serde_json::from_slice(&std::fs::read(source).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    merge(&mut edit.prefs.data, &doc)?;
-    if !confirm(
-        h,
-        "Substituir os perfis de energia incluídos nesta cópia? Os valores atuais do Windows permanecem até à próxima ativação do plano.",
-    ) {
+    let Some(extras) = migration::prepare(h, anchor, &mut edit.prefs.data, &doc)? else {
         return Ok(None);
-    }
+    };
     edit.persist(path, || true)?;
-    Ok(Some("Perfis importados. Ative o plano para os aplicar."))
+    if extras {
+        unsafe {
+            let tray = FindWindowW(w!("WinhanceRustResidentV1"), null());
+            if !tray.is_null() {
+                PostMessageW(tray, WM_APP + 18, 0, 0);
+            }
+        }
+        Ok(Some(
+            "Cópia importada. Reveja as teclas e a automação antes de as ativar.",
+        ))
+    } else {
+        Ok(Some("Perfis importados. Ative o plano para os aplicar."))
+    }
 }
 pub fn recover(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
     let mut edit = editor::Edit::open(path)?;
@@ -386,7 +407,8 @@ pub fn export_plan(h: HWND, path: &Path, plan: Guid) -> Result<Option<&'static s
     outside_settings(path, &target)?;
     let mut edit = editor::Edit::open(path)?;
     power::fill_missing(&mut edit, plan)?;
-    let doc = single(&edit.prefs, plan)?;
+    let mut doc = single(&edit.prefs, plan)?;
+    migration::label_profiles(&mut doc)?;
     let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     winhance_power::storage::write_json_atomic(&target, None, &bytes, || true)
         .map_err(|e| e.to_string())?;

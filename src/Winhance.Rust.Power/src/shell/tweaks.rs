@@ -538,20 +538,19 @@ impl Hive {
 }
 impl Key {
     fn raw(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+        self.try_raw(name).ok()
+    }
+    fn try_raw(&self, name: &str) -> Result<RegistryValue, u32> {
         let name = wide(name);
         let (mut kind, mut size) = (0, 0);
         let read = |kind: &mut u32, data: *mut u8, size: &mut u32| unsafe {
             RegQueryValueExW(self.0, name.as_ptr(), null(), kind, data, size)
         };
-        if read(&mut kind, null_mut(), &mut size) != 0 {
-            return None;
-        }
+        check(read(&mut kind, null_mut(), &mut size))?;
         let mut bytes = vec![0; size as usize];
-        if read(&mut kind, bytes.as_mut_ptr(), &mut size) != 0 {
-            return None;
-        }
+        check(read(&mut kind, bytes.as_mut_ptr(), &mut size))?;
         bytes.truncate(size as usize);
-        Some((kind, bytes))
+        Ok((kind, bytes))
     }
 }
 fn hex(bytes: &[u8]) -> String {
@@ -881,9 +880,82 @@ fn write_game_bar(hive: &Hive) -> Result<(), u32> {
     Ok(())
 }
 
+// The two lock-screen tips flags belong together. Keep the original registry
+// types as well as the bytes. A read error must never mean "value absent".
+type RegistryValue = (u32, Vec<u8>);
+
+fn overlay_value(hive: &Hive, step: &Step) -> Result<Option<RegistryValue>, u32> {
+    match hive
+        .open(&step.key, KEY_READ)
+        .and_then(|key| key.try_raw(&step.name))
+    {
+        Ok(value) => Ok(Some(value)),
+        Err(code) if missing(code) => Ok(None),
+        Err(code) => Err(code),
+    }
+}
+
+fn restore_overlay(hive: &Hive, step: &Step, old: &Option<RegistryValue>) -> Result<(), u32> {
+    let now = overlay_value(hive, step)?;
+    if &now == old {
+        return Ok(());
+    }
+    // Preserve a concurrent edit that does not match our attempted write.
+    let Some(Value::Number(target)) = step.value else {
+        return Err(ERROR_INVALID_DATA);
+    };
+    if now != Some((REG_DWORD, target.to_le_bytes().to_vec())) {
+        return Err(ERROR_INVALID_DATA);
+    }
+    match old {
+        Some((kind, bytes)) => hive.write(&step.key, &step.name, *kind, bytes)?,
+        None => hive.delete(&step.key, &step.name)?,
+    }
+    if &overlay_value(hive, step)? == old {
+        Ok(())
+    } else {
+        Err(ERROR_INVALID_DATA)
+    }
+}
+
+fn run_overlay(
+    hive: &Hive,
+    steps: &[Step],
+    mut run: impl FnMut(&Step) -> Result<(), u32>,
+) -> Result<(), u32> {
+    let originals = steps
+        .iter()
+        .map(|step| {
+            if step.action != Do::Set || step.kind.unwrap_or(REG_DWORD) != REG_DWORD {
+                return Err(ERROR_INVALID_PARAMETER);
+            }
+            Ok((step, overlay_value(hive, step)?))
+        })
+        .collect::<Result<Vec<_>, u32>>()?;
+    for (index, (step, _)) in originals.iter().enumerate() {
+        if let Err(code) = run(step) {
+            // Even the failing operation can have written before its read-back failed.
+            let mut restored = true;
+            for (attempted, old) in originals[..=index].iter().rev() {
+                restored &= restore_overlay(hive, attempted, old).is_ok();
+            }
+            return Err(if restored {
+                code
+            } else {
+                ERROR_CAN_NOT_COMPLETE
+            });
+        }
+    }
+    Ok(())
+}
+
 fn run_all(hive: &Hive, plan: &[(&Tweak, usize)]) -> Result<(), u32> {
     for (tweak, state) in plan {
         let state = tweak.states.get(*state).ok_or(ERROR_INVALID_PARAMETER)?;
+        if tweak.id == "privacy-lock-screen-overlay" {
+            run_overlay(hive, &state.steps, |step| hive.run(step))?;
+            continue;
+        }
         for step in &state.steps {
             hive.run(step)?;
         }
@@ -996,6 +1068,17 @@ pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
         Err(ERROR_ACCESS_DENIED) => {
             log(" (recusado pelo Windows)");
             return Err("O Windows não permite que outro programa altere esta opção.".into());
+        }
+        Err(ERROR_CAN_NOT_COMPLETE)
+            if plan
+                .iter()
+                .any(|(t, _)| t.id == "privacy-lock-screen-overlay") =>
+        {
+            log(" (reposição não confirmada)");
+            return Err(
+                "Não foi possível confirmar a reposição das opções de dicas do ecrã de bloqueio."
+                    .into(),
+            );
         }
         Err(error) => {
             log(" (falhou)");
@@ -1147,6 +1230,80 @@ mod tests {
         fn drop(&mut self) {
             if let Hive::Sandbox(root) = &self.0 {
                 unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(root).as_ptr()) };
+            }
+        }
+    }
+
+    #[test]
+    fn lock_screen_overlay_does_not_leave_the_first_value_on_second_step_failure() {
+        let area = Area::new("overlay");
+        let hive = &area.0;
+        let list: Vec<Tweak> = serde_json::from_str(include_str!("tweaks.json")).unwrap();
+        let mut option = list
+            .into_iter()
+            .find(|t| t.id == "privacy-lock-screen-overlay")
+            .unwrap();
+        let steps = &mut option.states[1].steps;
+        assert_eq!(steps.len(), 2);
+        // Force Hive::set to reject only the second operation.
+        steps[1].value = None;
+        let first = &steps[0];
+        let key = first.key.clone();
+        let name = first.name.clone();
+        for previous in [None, Some((REG_BINARY, vec![1, 0, 7]))] {
+            if let Some((kind, ref bytes)) = previous {
+                hive.write(&key, &name, kind, bytes).unwrap();
+            }
+            assert_eq!(run_all(hive, &[(&option, 1)]), Err(ERROR_INVALID_PARAMETER));
+            assert_eq!(
+                hive.open(&key, KEY_READ).ok().and_then(|k| k.raw(&name)),
+                previous
+            );
+        }
+    }
+
+    #[test]
+    fn lock_screen_overlay_recovers_before_or_after_second_write_and_respects_later_edits() {
+        let area = Area::new("overlay-failures");
+        let hive = &area.0;
+        let option = everything()
+            .iter()
+            .find(|t| t.id == "privacy-lock-screen-overlay")
+            .unwrap();
+        for state in [0, 1] {
+            let steps = &option.states[state].steps;
+            let (first, second) = (&steps[0], &steps[1]);
+            for mode in 0..3 {
+                hive.write(&first.key, &first.name, REG_BINARY, &[11, 22])
+                    .unwrap();
+                hive.delete(&second.key, &second.name).unwrap();
+                let result = run_overlay(hive, steps, |step| {
+                    if step.name == first.name {
+                        return hive.run(step);
+                    }
+                    if mode != 0 {
+                        hive.run(step)?;
+                    }
+                    if mode == 2 {
+                        hive.write(&first.key, &first.name, REG_DWORD, &42u32.to_le_bytes())?;
+                    }
+                    Err(ERROR_ACCESS_DENIED)
+                });
+                assert_eq!(overlay_value(hive, second), Ok(None));
+                if mode == 2 {
+                    assert_eq!(result, Err(ERROR_CAN_NOT_COMPLETE));
+                    assert_eq!(hive.value(&first.key, &first.name), Some(Value::Number(42)));
+                } else {
+                    assert_eq!(result, Err(ERROR_ACCESS_DENIED));
+                    assert_eq!(
+                        overlay_value(hive, first),
+                        Ok(Some((REG_BINARY, vec![11, 22])))
+                    );
+                }
+            }
+            run_all(hive, &[(option, state)]).unwrap();
+            for step in steps {
+                assert_eq!(hive.value(&step.key, &step.name), step.value);
             }
         }
     }

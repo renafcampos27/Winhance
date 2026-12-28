@@ -2,6 +2,7 @@
 
 1. dotnet run --project extras/DefinitionDump -- <Winhance.Core.dll> <definitions.json>
 2. python -X utf8 extras/export_rust_options.py <definitions.json>
+3. python -X utf8 extras/polish_rust_texts.py
 Every state becomes a list of registry steps, so the native side runs no scripts.
 """
 import base64
