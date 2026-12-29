@@ -25,6 +25,9 @@ mod runtime;
 #[path = "../resident/watch.rs"]
 mod watch;
 use runtime::{WorkStatus, tray};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
+use windows_sys::core::GUID;
 mod actions;
 mod catalog;
 mod model;
@@ -91,6 +94,10 @@ struct App {
     filter: pages::Filter,
     show: pages::Show,
     apps: Apps,
+    /// How many groups the page shows.
+    groups: usize,
+    /// When everything was read the last time.
+    read: Instant,
     /// A change is waiting for the desktop shell to start again.
     explorer: bool,
 }
@@ -232,6 +239,14 @@ fn nav(height: i32) -> Nav {
     }
     found
 }
+/// Coming back to the window after this time reads everything again.
+const STALE: Duration = Duration::from_secs(10);
+const BATTERY_LEVEL: GUID = GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1);
+/// From this many groups on, a page offers a list to jump to one of them.
+const JUMP_FROM: usize = 4;
+const JUMP: i32 = 116;
+/// Narrower windows show the list as an icon.
+const JUMP_WORDS: i32 = 960;
 fn tools(h: HWND) -> Vec<(Control, Rect)> {
     let (width, height) = client(h);
     let mut list = Vec::new();
@@ -298,8 +313,22 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
             } else {
                 "Pesquisar definições"
             };
-            let find = Control::new(Kind::Search, text, 240, Cmd::Search);
-            list.push((find, Rect::new(width - 252, 24, 240, 32)));
+            // In a narrow window the icon takes its space from the field, not from the title.
+            let short = app.groups >= JUMP_FROM && width < JUMP_WORDS;
+            let field = if short { 200 } else { 240 };
+            let find = Control::new(Kind::Search, text, field, Cmd::Search);
+            list.push((find, Rect::new(width - 12 - field, 24, field, 32)));
+            if app.groups >= JUMP_FROM {
+                let control = if width >= JUMP_WORDS {
+                    Control::combo("Ir para…", JUMP, Cmd::Jump)
+                        .named("Ir para um grupo desta página")
+                } else {
+                    let name = "Ir para um grupo desta página";
+                    Control::icon("\u{E8FD}", Tone::Plain, name, Cmd::Jump)
+                };
+                let area = Rect::new(width - 20 - field - control.width, 24, control.width, 32);
+                list.push((control, area));
+            }
         }
         if app.page == Page::Apps {
             let text = app.filter.name();
@@ -382,10 +411,10 @@ fn refresh_window(h: HWND, keep_scroll: bool) {
         software::scan(h, true);
     }
     let (items, title) = with(|app| {
-        (
-            pages::build(app),
-            format!("Winhance · {}", app.page.title()),
-        )
+        let items = pages::build(app);
+        let group = |item: &&ui::Item| matches!(item, ui::Item::Group(_));
+        app.groups = items.iter().filter(group).count();
+        (items, format!("Winhance · {}", app.page.title()))
     });
     unsafe {
         SetWindowTextW(h, wide(&title).as_ptr());
@@ -435,7 +464,13 @@ fn paint(h: HWND) {
                     40,
                     p.sections[index],
                 );
-                let room = if app.page.searchable() { 270 } else { 150 };
+                let jump = match app.groups {
+                    _ if !app.page.searchable() => 0,
+                    count if count < JUMP_FROM => 0,
+                    _ if width >= JUMP_WORDS => JUMP + 8,
+                    _ => 0,
+                };
+                let room = jump + if app.page.searchable() { 270 } else { 150 };
                 let text = Rect::new(SIDE + 66, 10, width - SIDE - 66 - room, 38);
                 // A long title in a narrow window is drawn smaller, never cut.
                 let title = app.page.title();
@@ -514,9 +549,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     && let Some(plan) = data.plans.last_mut()
                 {
                     let values = "o Windows tem 5% e o valor guardado é 0% (corrente e bateria)";
-                    plan.drift = ["Estado mínimo do processador", "Mínimo de núcleos de estacionamento de CPU"]
-                        .map(|title| format!("{title}: {values}"))
-                        .into();
+                    plan.drift = [
+                        "Estado mínimo do processador",
+                        "Mínimo de núcleos de estacionamento de CPU",
+                    ]
+                    .map(|title| format!("{title}: {values}"))
+                    .into();
                 }
                 let light = match test_option("--light") {
                     Some(n) => n == 1,
@@ -533,6 +571,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     notice: None,
                     tab: test_option("--tab").unwrap_or(0) as usize,
                     filter: pages::Filter::All,
+                    groups: 0,
+                    read: Instant::now(),
                     show: match test_option("--show") {
                         Some(1) => pages::Show::Advice,
                         Some(2) => pages::Show::Changed,
@@ -546,6 +586,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     return -1;
                 }
                 ui::retheme();
+                // The charger is announced to every window, the percentage is not.
+                RegisterPowerSettingNotification(
+                    h as _,
+                    &BATTERY_LEVEL,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                );
                 0
             }
             WM_APP..=0xBFFF if msg == WM_APP + 20 => {
@@ -560,6 +606,27 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             _ if msg == WM_APP + 17 => {
                 actions::post(Cmd::Sync(false), null_mut());
                 0
+            }
+            // A function key was pressed. Only its own page tells that.
+            _ if msg == WM_APP + 19 => {
+                if ready() && with(|app| app.page == Page::Keys) {
+                    actions::post(Cmd::KeySeen, null_mut());
+                }
+                0
+            }
+            WM_POWERBROADCAST => {
+                if ready() {
+                    let source = model::power_source();
+                    let new = with(|app| {
+                        let new = app.data.source != source;
+                        app.data.source = source;
+                        new && app.page == Page::Plans
+                    });
+                    if new {
+                        InvalidateRect(h, null(), 0);
+                    }
+                }
+                1
             }
             software::MESSAGE => {
                 actions::post(Cmd::AppNews, null_mut());
@@ -588,6 +655,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 let current = winhance_power::active_scheme().ok();
                 if with(|app| app.data.active) != current {
                     actions::post(Cmd::Sync(true), null_mut());
+                } else if with(|app| app.read.elapsed()) > STALE {
+                    // Something may have changed in Windows meanwhile.
+                    actions::post(Cmd::Sync(false), null_mut());
                 }
                 DefWindowProcW(h, msg, wp, lp)
             }
@@ -708,6 +778,7 @@ fn shortcut(h: HWND, msg: &MSG) -> bool {
             VK_END if control && !ui::is_field(focus) => ui::scroll_to(i32::MAX / 2),
             // Ctrl+F, as in most programs.
             0x46 if control => return ui::focus_search(),
+            0x47 if control => return ui::press_tool(Cmd::Jump),
             48..=57 if control => {
                 // Zero stands for the tenth page.
                 let page = (key as usize + 1) % 10;
@@ -896,10 +967,16 @@ mod nav_tests {
             let mut last = 0;
             for page in PAGES.into_iter().filter(|page| *page != Page::Settings) {
                 let top = nav.tops[page.index()];
-                assert!(top >= last, "{height}: {page:?} starts inside the entry above");
+                assert!(
+                    top >= last,
+                    "{height}: {page:?} starts inside the entry above"
+                );
                 last = top + nav.tall;
             }
-            assert!(last <= settings, "{height}: the pages reach the lower entries");
+            assert!(
+                last <= settings,
+                "{height}: the pages reach the lower entries"
+            );
             assert!(settings + nav.tall <= nav.more && nav.more + nav.tall <= height);
             // A title is right above the first page of its group and below what comes before.
             assert!(matches!(nav.titles.len(), 0 | 3), "{height}");
@@ -912,12 +989,18 @@ mod nav_tests {
                     .map(|page| nav.tops[page.index()])
                     .filter(|top| *top < title.y)
                     .max();
-                assert!(above.is_none_or(|top| top + nav.tall <= title.y), "{height}");
+                assert!(
+                    above.is_none_or(|top| top + nav.tall <= title.y),
+                    "{height}"
+                );
             }
             // No line runs through an entry.
             for line in &nav.lines {
                 for top in nav.tops.iter().chain([&nav.more]) {
-                    assert!(!(*top..top + nav.tall).contains(line), "{height}: line {line}");
+                    assert!(
+                        !(*top..top + nav.tall).contains(line),
+                        "{height}: line {line}"
+                    );
                 }
             }
         }

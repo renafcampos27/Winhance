@@ -7,6 +7,8 @@ use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 struct Target {
     path: String,
     technology: i32,
+    /// What the screen calls itself. Built-in panels often say nothing.
+    name: String,
 }
 
 fn active_targets() -> Option<Vec<Target>> {
@@ -57,6 +59,14 @@ fn active_targets() -> Option<Vec<Target>> {
             targets.push(Target {
                 path: String::from_utf16(&name.monitorDevicePath[..end]).ok()?,
                 technology: path.targetInfo.outputTechnology,
+                name: {
+                    let text = &name.monitorFriendlyDeviceName;
+                    let end = text
+                        .iter()
+                        .position(|&unit| unit == 0)
+                        .unwrap_or(text.len());
+                    String::from_utf16_lossy(&text[..end]).trim().to_owned()
+                },
             });
         }
         return Some(targets);
@@ -87,6 +97,42 @@ fn identity(path: &str) -> Option<(&str, &str, &str)> {
     Some((model, parent, uid))
 }
 
+fn built_in(technology: i32) -> bool {
+    matches!(
+        technology,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+    )
+}
+
+/// A name for people for each of these screens, in the same order. Screens
+/// without one keep the name given here, and equal names get a number.
+pub fn names(screens: &[(String, String)]) -> Vec<String> {
+    name_all(screens, &active_targets().unwrap_or_default())
+}
+fn name_all(screens: &[(String, String)], targets: &[Target]) -> Vec<String> {
+    let name = |(path, label): &(String, String)| match targets
+        .iter()
+        .find(|t| t.path.eq_ignore_ascii_case(path))
+    {
+        Some(target) if built_in(target.technology) => "Ecrã do portátil".to_owned(),
+        Some(target) if !target.name.is_empty() => target.name.clone(),
+        _ => label.clone(),
+    };
+    let plain: Vec<String> = screens.iter().map(name).collect();
+    let number = |(index, name): (usize, &String)| {
+        let same = |other: &&String| *other == name;
+        if plain.iter().filter(same).count() == 1 {
+            name.clone()
+        } else {
+            format!("{name} · {}", plain[..=index].iter().filter(same).count())
+        }
+    };
+    plain.iter().enumerate().map(number).collect()
+}
+
 fn match_panel<'a>(saved: &str, targets: &'a [Target]) -> Option<&'a str> {
     let key = identity(saved)?;
     let mut same_model = targets.iter().filter(|target| {
@@ -97,15 +143,7 @@ fn match_panel<'a>(saved: &str, targets: &'a [Target]) -> Option<&'a str> {
             .is_some_and(|model| model.eq_ignore_ascii_case(key.0))
     });
     let panel = same_model.next()?;
-    if same_model.next().is_some()
-        || !matches!(
-            panel.technology,
-            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
-                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
-        )
-    {
+    if same_model.next().is_some() || !built_in(panel.technology) {
         return None;
     }
     let current = panel.path.to_ascii_lowercase();
@@ -155,6 +193,7 @@ mod tests {
         Target {
             path: OLD.replace("&1&", "&2&").to_ascii_uppercase(),
             technology: DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+            name: String::new(),
         }
     }
 
@@ -173,10 +212,46 @@ mod tests {
         }
         let external = Target {
             technology: DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI,
+            name: String::new(),
             ..panel()
         };
         assert!(match_panel(OLD, std::slice::from_ref(&external)).is_none());
         assert!(match_panel(OLD, &[external, panel()]).is_none());
         assert!(match_panel(OLD, &[]).is_none());
+    }
+
+    #[test]
+    fn screens_have_names_that_people_know() {
+        let target = |path: &str, technology, name: &str| Target {
+            path: path.into(),
+            technology,
+            name: name.into(),
+        };
+        let screen = |path: &str, label: &str| (path.to_owned(), label.to_owned());
+        let hdmi = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
+        let targets = [
+            target("A", DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, ""),
+            target("B", hdmi, "LG ULTRAGEAR"),
+            target("C", hdmi, "LG ULTRAGEAR"),
+            target("D", hdmi, ""),
+        ];
+        let screens = [
+            screen("a", "Generic PnP Monitor · 1"),
+            screen("b", "Generic PnP Monitor · 5"),
+            screen("d", "Generic PnP Monitor · 6"),
+            screen("x", "Generic PnP Monitor · 7"),
+        ];
+        let want = [
+            "Ecrã do portátil",
+            "LG ULTRAGEAR",
+            "Generic PnP Monitor · 6",
+            "Generic PnP Monitor · 7",
+        ];
+        assert_eq!(name_all(&screens, &targets), want);
+        let twins = [screen("b", ""), screen("c", ""), screen("a", "")];
+        let want = ["LG ULTRAGEAR · 1", "LG ULTRAGEAR · 2", "Ecrã do portátil"];
+        assert_eq!(name_all(&twins, &targets), want);
+        // Windows may not answer. The old names stay.
+        assert_eq!(name_all(&screens[..1], &[]), ["Generic PnP Monitor · 1"]);
     }
 }

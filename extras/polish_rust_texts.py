@@ -51,6 +51,24 @@ WORDS = [
 ]
 
 
+# Decisions of this fork that the original data does not have.
+DETAILS = {
+    # The original says what the blocked state does, but these are switches.
+    "privacy-copilot-unavailable": "Permite que o Copilot esteja disponível no Windows",
+    "privacy-deny-generative-ai-access": "Permite o acesso a funcionalidades de IA generativa",
+    "privacy-deny-copilot-microphone": "Permite que o Copilot use o microfone",
+}
+# Less protection is a choice of the person, never advice.
+NOT_ADVISED = ("security-uac-level", "security-smart-app-control", "privacy-lock-screen")
+WARNINGS = {
+    ("security-uac-level", 4): "AVISO: O Windows deixa de pedir autorização. Qualquer programa pode alterar o sistema sem que se aperceba.",
+    ("security-smart-app-control", 0): "AVISO: O Windows deixa de bloquear aplicações não fidedignas. Voltar a ativar esta proteção pode exigir a reposição do Windows.",
+    ("privacy-lock-screen", 0): "AVISO: O bloqueio do PC deixa de funcionar, incluindo Win+L. Quem tiver acesso ao teclado pode usar a sua sessão.",
+}
+# On a charger the original advises 100%, which keeps the processor at full speed.
+ADVICE = {"processor-min-state": [0, 0]}
+
+
 def sentence(text):
     """First word and names keep their capitals. Other words lose them."""
     kept = []
@@ -94,6 +112,11 @@ def polish(check=False):
             changes.append((text, new))
         return new
 
+    def set_to(old, new):
+        if old != new:
+            changes.append((str(old), str(new)))
+        return new
+
     def save(name, data, one_per_line):
         if check:
             return
@@ -111,7 +134,13 @@ def polish(check=False):
     for row in tweaks:
         row["title"], row["group"] = fix(row["title"], True), fix(row["group"], True)
         row["detail"] = fix(row["detail"], False)
-        for state in row.get("states", []):
+        if row["id"] in DETAILS:
+            row["detail"] = set_to(row["detail"], DETAILS[row["id"]])
+        if row["id"] in NOT_ADVISED:
+            row["recommended"] = set_to(row["recommended"], None)
+        for index, state in enumerate(row.get("states", [])):
+            if (row["id"], index) in WARNINGS:
+                state["warn"] = set_to(state.get("warn"), WARNINGS[row["id"], index])
             if "name" in state:
                 state["name"] = fix(state["name"], True)
             if "warn" in state:
@@ -121,6 +150,8 @@ def polish(check=False):
         row["title"], row["group"] = fix(row["title"], True), fix(row["group"], True)
         row["detail"] = fix(row["detail"], False)
         row["options"] = [[value, fix(name, True)] for value, name in row["options"]]
+        if row["id"] in ADVICE:
+            row["recommended"] = set_to(row["recommended"], ADVICE[row["id"]])
     apps = load("apps.json")
     for row in apps:
         row["group"], row["detail"] = fix(row["group"], True), fix(row["detail"], False)

@@ -2,6 +2,7 @@
 //! navigation and screen readers work. Only the drawing is custom.
 use super::*;
 use crate::actions::Cmd;
+use crate::runtime::flyout::{Symbol, emoji};
 use crate::theme::{
     Canvas, Palette, Rect, Tone, buffered, buffered_whole, measure, palette, theme_control,
 };
@@ -162,6 +163,8 @@ impl Control {
 #[derive(Default, Clone, Debug)]
 pub struct Card {
     pub icon: &'static str,
+    /// A picture in colour in place of the icon.
+    pub symbol: Option<Symbol>,
     pub title: String,
     pub detail: String,
     pub pills: Vec<(Tone, &'static str)>,
@@ -1026,6 +1029,43 @@ fn bar(h: HWND, page: i32) {
     };
     unsafe { SetScrollInfo(h, SB_VERT, &info, 1) };
 }
+/// The groups of the page in order, and the one at the top of the window.
+pub fn groups() -> (Vec<String>, usize) {
+    let dpi = dpi_of(view());
+    VIEW.with_borrow(|v| {
+        let top = unscale(v.scroll, dpi) + GROUP_TOP;
+        let list = v.items.iter().zip(&v.blocks);
+        let groups: Vec<_> = list
+            .filter_map(|(item, block)| match item {
+                Item::Group(name) => Some((name.clone(), block.area.y)),
+                _ => None,
+            })
+            .collect();
+        let now = groups.iter().rposition(|group| group.1 <= top).unwrap_or(0);
+        (groups.into_iter().map(|group| group.0).collect(), now)
+    })
+}
+/// Space above a group that was jumped to.
+const GROUP_TOP: i32 = 16;
+pub fn show_group(index: usize) {
+    let place = VIEW.with_borrow(|v| {
+        let list = v.items.iter().zip(&v.blocks);
+        list.filter(|(item, _)| matches!(item, Item::Group(_)))
+            .nth(index)
+            .map(|(_, block)| block.area.y)
+    });
+    if let Some(y) = place {
+        scroll_to(scale(y - GROUP_TOP, dpi_of(view())));
+    }
+}
+/// Uses the tool with this command, as a click does.
+pub fn press_tool(cmd: Cmd) -> bool {
+    let find = |p: &Placed| (p.control.cmd == cmd).then_some(p.hwnd);
+    let Some(h) = TOOLS.with_borrow(|t| t.iter().find_map(find)) else {
+        return false;
+    };
+    unsafe { PostMessageW(h, BM_CLICK, 0, 0) != 0 }
+}
 pub fn scroll_to(target: i32) {
     let h = view();
     unsafe {
@@ -1142,9 +1182,41 @@ fn paint_field(c: &Canvas, p: &Placed, area: Rect) {
     }
 }
 
+/// The symbol of a plan, the same as in the message of the plan key.
+fn paint_symbol(c: &Canvas, pal: &Palette, area: Rect, symbol: Symbol) -> bool {
+    type Known = HashMap<(Symbol, i32, u32), Option<Vec<u32>>>;
+    thread_local! { static KNOWN: RefCell<Known> = RefCell::new(HashMap::new()); }
+    let size = 32;
+    let spot = c.place(Rect::new(
+        area.x + PAD - 4,
+        area.y + (area.h - size) / 2,
+        size,
+        size,
+    ));
+    let side = spot.right - spot.left;
+    KNOWN.with_borrow_mut(|known| {
+        let picture = known.entry((symbol, side, pal.card)).or_insert_with(|| {
+            let light = pal.card >> 8 & 0xff > 0x80;
+            let made = emoji::pixels(side, symbol.emoji(), symbol.tint(light), pal.card);
+            emoji::release();
+            made
+        });
+        match picture {
+            Some(pixels) => c.picture(spot.left, spot.top, side, pixels),
+            None => return false,
+        }
+        true
+    })
+}
+
 fn paint_card(c: &Canvas, pal: &Palette, block: &Block, card: &Card) {
     c.round(block.area, 5, pal.card, Some(pal.card_line));
-    if !card.icon.is_empty() {
+    if card
+        .symbol
+        .is_some_and(|symbol| paint_symbol(c, pal, block.area, symbol))
+    {
+        // The picture says more than the icon.
+    } else if !card.icon.is_empty() {
         c.icon(
             card.icon,
             Rect::new(block.area.x + PAD, block.area.y, 24, block.area.h),
@@ -1700,6 +1772,7 @@ mod tests {
 
     fn card(title: &str, controls: Vec<Control>) -> Item {
         Item::Card(Card {
+            symbol: None,
             icon: "\u{E950}",
             title: title.into(),
             detail: "Uma descrição suficientemente longa para precisar de mais do que uma linha \
@@ -1720,7 +1793,11 @@ mod tests {
     fn a_page_down_and_a_page_up_end_where_they_started() {
         for dpi in [96, 120, 144, 168, 192] {
             for dips in 1..900 {
-                assert_eq!(scroll_step(dips, dpi), -scroll_step(-dips, dpi), "{dips} at {dpi}");
+                assert_eq!(
+                    scroll_step(dips, dpi),
+                    -scroll_step(-dips, dpi),
+                    "{dips} at {dpi}"
+                );
             }
         }
         assert_eq!(scroll_step(0, 144), 0);
@@ -1734,7 +1811,10 @@ mod tests {
             assert_eq!(top, 0);
             assert_eq!(thumb_place(room, shown, height, reach, 45).1, room - size);
             // The space for the message at the bottom lets the page go a little further.
-            assert_eq!(thumb_place(room, shown, height, reach + 60, 45).1, room - size);
+            assert_eq!(
+                thumb_place(room, shown, height, reach + 60, 45).1,
+                room - size
+            );
             let mut last = 0;
             for scroll in (0..=reach).step_by(7) {
                 let now = thumb_place(room, shown, height, scroll, 45).1;

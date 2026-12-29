@@ -132,3 +132,45 @@ pub fn draw(
     }
     done
 }
+
+/// The same picture as pixels, `side` by `side`, for a window that draws often.
+#[allow(dead_code)]
+pub fn pixels(side: i32, emoji: &str, tint: u32, back: u32) -> Option<Vec<u32>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let none = std::ptr::null_mut();
+    unsafe {
+        let mut bits = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(none);
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, none, 0);
+        let mut picture = None;
+        if !bitmap.is_null() && !bits.is_null() {
+            let old = SelectObject(dc, bitmap);
+            let tile = windows_sys::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: side,
+                bottom: side,
+            };
+            if draw(dc, tile, emoji, Some(tint), back).is_ok() {
+                GdiFlush();
+                let all = std::slice::from_raw_parts(bits as *const u32, (side * side) as usize);
+                picture = Some(all.iter().map(|pixel| pixel & 0xff_ffff).collect());
+            }
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        picture
+    }
+}

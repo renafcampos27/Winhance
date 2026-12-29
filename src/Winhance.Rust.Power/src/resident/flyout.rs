@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
 #[path = "emoji.rs"]
-mod emoji;
+pub(crate) mod emoji;
 
 const CLASS: *const u16 = w!("WinhanceFlyoutV1");
 const HIDE: usize = 1;
@@ -43,7 +43,7 @@ const ABOVE: i32 = 84;
 const EDGE: i32 = 12;
 
 /// The picture beside the words. Windows draws it, with its own colour emoji.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
 pub enum Symbol {
     Performance,
     #[default]
@@ -63,7 +63,7 @@ impl Symbol {
         }
     }
 
-    fn emoji(self) -> &'static str {
+    pub fn emoji(self) -> &'static str {
         match self {
             Self::Performance => "\u{26A1}",
             Self::Balanced => "\u{2696}\u{FE0F}",
@@ -74,7 +74,7 @@ impl Symbol {
     }
 
     /// A quiet tint behind the symbol, for light and for dark.
-    fn tint(self, light: bool) -> u32 {
+    pub fn tint(self, light: bool) -> u32 {
         match (self, light) {
             (Self::Performance, true) => 0xfff1cc,
             (Self::Performance, false) => 0x463a1c,

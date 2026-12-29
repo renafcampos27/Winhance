@@ -1477,6 +1477,20 @@ mod tests {
         assert_eq!(now.plan("gaming-sysmain-service", 1).len(), 1);
     }
 
+    /// Switching something on never sounds like switching it off.
+    #[test]
+    fn a_switch_says_what_it_does_when_it_is_on() {
+        for tweak in everything().iter().filter(|tweak| tweak.toggle) {
+            let first = tweak.detail.split(' ').next().unwrap_or_default();
+            let against = first == "Nega";
+            assert!(
+                !against && !tweak.detail.contains("indisponível no Windows"),
+                "{}",
+                tweak.id
+            );
+        }
+    }
+
     #[test]
     fn risky_choices_have_a_warning() {
         let tweak = |id| everything().iter().find(|t| t.id == id).unwrap();
@@ -1485,6 +1499,14 @@ mod tests {
             "gaming-virtualization-based-security",
         ] {
             assert!(tweak(id).warning(0).is_some() && tweak(id).warning(1).is_none());
+        }
+        // The original recommends less protection here. This program does not.
+        for (id, risky) in [
+            ("security-uac-level", 4),
+            ("security-smart-app-control", 0),
+            ("privacy-lock-screen", 0),
+        ] {
+            assert!(tweak(id).warning(risky).is_some() && tweak(id).recommended.is_none());
         }
         let updates = tweak(UPDATES);
         assert!(updates.warning(2).is_some() && updates.warning(0).is_none());

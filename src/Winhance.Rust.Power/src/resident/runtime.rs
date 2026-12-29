@@ -1,7 +1,7 @@
 #[path = "cpu_guard.rs"]
 mod cpu_guard;
 #[path = "flyout.rs"]
-mod flyout;
+pub(crate) mod flyout;
 #[path = "tray.rs"]
 pub(crate) mod tray;
 use crate::automation::{Config, Engine, Inputs, Move};
@@ -20,6 +20,7 @@ use preferences::Preferences;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -52,6 +53,8 @@ pub(crate) enum WorkStatus {
     Done,
     WaitingForDisplay,
     Corrected,
+    /// More presses came in, so the values of this plan were not finished.
+    Passed,
 }
 
 pub(crate) enum Event {
@@ -180,6 +183,8 @@ struct Resident {
     pending_steps: usize,
     /// The plan the key presses are heading to, until Windows settles it.
     key_goal: Option<String>,
+    /// The message already says that the plan of the last press is active.
+    key_said: bool,
     /// The plans of this run of presses. Asking Windows again while it changes
     /// the plan can hold this thread, and the message, for almost a second.
     key_list: Vec<(tray::Plan, Symbol)>,
@@ -233,6 +238,7 @@ fn power_source() -> (Option<bool>, Option<u8>) {
     )
 }
 
+const PLAN_ACTIVE: &str = "Plano de energia ativo";
 const KEY_SELECTION: &str = "escolhido com uma tecla";
 
 /// The plan key goes through plans on the way to another. A different screen
@@ -392,7 +398,8 @@ impl Resident {
 
     fn key(&mut self, index: usize) {
         keys::remember(self.tray.window_id(), index);
-        notify_editor(WM_APP + 17);
+        // Nothing was saved or changed, so the window does not read everything again.
+        notify_editor(WM_APP + 19);
         match self.keys.action(index) {
             None | Some(keys::Action::Nothing) => {}
             Some(keys::Action::WindowsKey) => match self.keys.toggle_windows_key() {
@@ -435,6 +442,7 @@ impl Resident {
     /// several presses in a row are answered one by one.
     fn plan_key(&mut self) {
         self.screen_hold.start(Instant::now());
+        self.key_said = false;
         if self.key_goal.is_none() {
             let plans = self.key_plans().into_iter();
             self.key_list = plans
@@ -453,9 +461,28 @@ impl Resident {
         self.next_plan(1);
     }
 
+    /// Windows has changed the plan. Checking every value takes longer, so the
+    /// message does not wait for it. A failed check replaces it.
+    fn confirm_key(&mut self) {
+        if self.key_said || self.pending_steps > 0 {
+            return;
+        }
+        let goal = self.key_goal.as_deref();
+        let chosen = |plan: &&(tray::Plan, Symbol)| {
+            goal.is_some_and(|goal| plan.0.guid.eq_ignore_ascii_case(goal))
+        };
+        if let Some((plan, symbol)) = self.key_list.iter().find(chosen)
+            && Self::current().is_some_and(|now| now.eq_ignore_ascii_case(&plan.guid))
+        {
+            self.key_said = true;
+            self.flyout.say(*symbol, &plan.label, PLAN_ACTIVE, false);
+        }
+    }
+
     /// Replaces the waiting message with the plan Windows reports.
     fn settle_key(&mut self, failed: bool) {
-        if self.key_goal.take().is_none() {
+        self.confirm_key();
+        if self.key_goal.take().is_none() || (self.key_said && !failed) {
             return;
         }
         let Some(plan) = active_scheme().ok() else {
@@ -465,7 +492,7 @@ impl Resident {
         let state = if failed {
             "Não foi possível mudar de plano"
         } else {
-            "Plano de energia ativo"
+            PLAN_ACTIVE
         };
         self.flyout
             .say(symbol, &history::plan_name(plan), state, false);
@@ -475,6 +502,8 @@ impl Resident {
     fn next_plan(&mut self, steps: usize) {
         if self.busy {
             self.pending_steps = self.pending_steps.saturating_add(steps);
+            // A change that is running does not have to finish its plan.
+            power::MOVE_ON.store(true, Relaxed);
             return;
         }
         let plans = self.key_plans();
@@ -636,6 +665,7 @@ impl Resident {
 
     fn start_operation(&mut self, work: Work) {
         self.busy = true;
+        power::MOVE_ON.store(false, Relaxed);
         let path = self.settings.clone();
         let sender = self.sender.clone();
         let hwnd = self.tray.window_id();
@@ -655,9 +685,13 @@ impl Resident {
                     power::automate(&path, plan, cause).map(|()| WorkStatus::Done)
                 }
                 Work::Logon => power::logon(&path).map(|()| WorkStatus::Done),
-                Work::Select(guid, cause) => {
-                    power::select(&path, guid, cause).map(|()| WorkStatus::Done)
-                }
+                Work::Select(guid, cause) => power::select(&path, guid, cause).map(|finished| {
+                    if finished {
+                        WorkStatus::Done
+                    } else {
+                        WorkStatus::Passed
+                    }
+                }),
                 Work::Refresh(guid) => display::apply_saved(&path, guid),
             };
             tray::post(&sender, hwnd, Event::Completed(work, result));
@@ -861,6 +895,7 @@ impl Resident {
             }
             Event::CpuChanged if self.ready && self.native => self.guard.dirty = true,
             Event::PowerChanged(ac) if self.ready => {
+                self.confirm_key();
                 self.evaluate_in(1500);
                 let changed = source_changed(&mut self.ac_line, ac);
                 let plan_changed = self.cycle.observe(Self::current());
@@ -902,8 +937,11 @@ impl Resident {
                 }
             }
             Event::Completed(work, result) => {
+                let passed = result == Ok(WorkStatus::Passed);
                 if self.native {
                     match &work {
+                        // The window waits for the plan that the presses end on.
+                        Work::Select(..) if passed => {}
                         Work::Select(..) | Work::Logon | Work::Automate(..) => {
                             notify_editor(WM_APP + 15)
                         }
@@ -922,19 +960,16 @@ impl Resident {
                                 let mut message = e;
                                 if self.guard.plan() == Some(plan.as_str()) {
                                     self.guard.pause();
-                                    message.push_str(" Proteção em pausa. Use Reparar ou mude de plano para retomar.");
+                                    message.push_str(" Proteção em pausa. Use \"Repor no Windows\" ou mude de plano para retomar.");
                                 }
                                 history::record(&format!(
-                                    "Verificação da CPU em {plan} · {message}"
+                                    "Verificação do processador em {} · {message}",
+                                    plan.parse().map_or(plan.clone(), history::plan_name)
                                 ));
                                 self.tray.notify("Winhance · CPU", &message);
                                 notify_editor(WM_APP + 17);
                             } else if !verify && result == Ok(WorkStatus::Corrected) {
                                 notify_editor(WM_APP + 17);
-                                history::record(&format!(
-                                    "Correção automática: valores da CPU repostos em {}",
-                                    plan.parse().map_or(plan.clone(), history::plan_name)
-                                ));
                                 if self.guard.plan() == Some(plan.as_str()) {
                                     self.guard.corrected(std::time::Instant::now());
                                 }
@@ -979,7 +1014,8 @@ impl Resident {
                         }
                         let current = Self::current();
                         if let Err(error) = &result {
-                            history::record(&format!("Falha na seleção do plano {plan} · {error}"));
+                            let name = plan.parse().map_or(plan.clone(), history::plan_name);
+                            history::record(&format!("Falha na seleção do plano {name} · {error}"));
                             self.tray.notify("Winhance · Energia", error);
                         } else if current.as_deref() == Some(&plan) {
                             self.schedule_cpu(current.clone(), false, 6000);
@@ -1015,8 +1051,15 @@ impl Resident {
                     self.next_plan(steps);
                     // A full turn ends on the plan already active and starts nothing.
                     if !self.busy {
-                        self.settle_key(false);
-                        self.refresh();
+                        let unfinished = Self::current().filter(|_| passed);
+                        if let Some(plan) = unfinished {
+                            // Its values were left out, because it seemed to be on the way.
+                            self.start_operation(Work::Select(plan, KEY_SELECTION));
+                            self.confirm_key();
+                        } else {
+                            self.settle_key(false);
+                            self.refresh();
+                        }
                     }
                 }
                 if self.automation.due && !self.busy {
@@ -1144,6 +1187,7 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
         keys_attempts: 0,
         pending_steps: 0,
         key_goal: None,
+        key_said: false,
         key_list: Vec::new(),
         screen_hold: ScreenHold::default(),
         flyout: flyout::Flyout::new(),
@@ -1270,6 +1314,7 @@ mod tests {
             keys_attempts: 0,
             pending_steps: 0,
             key_goal: None,
+            key_said: false,
             key_list: Vec::new(),
             screen_hold: ScreenHold::default(),
             flyout: flyout::Flyout::new(),

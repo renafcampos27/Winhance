@@ -198,7 +198,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.27.8";
+pub const VERSION: &str = "26.06.12.27.10";
 pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {
@@ -328,7 +328,28 @@ pub fn import(h: HWND, anchor: HWND, path: &Path) -> Result<Option<&'static str>
         Ok(Some("Perfis importados. Ative o plano para os aplicar."))
     }
 }
-pub fn recover(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
+/// The energy profiles of every copy that can be read, with a name for the menu.
+/// A damaged copy is left out. The others can still help.
+fn offers(path: &Path) -> Vec<(String, Value)> {
+    let last = (
+        "Antes da última gravação".to_owned(),
+        path.with_extension("json.bak"),
+    );
+    let days = preferences::copies(path).into_iter().map(|(day, file)| {
+        let date: Vec<_> = day.rsplit('-').collect();
+        (format!("Antes das alterações de {}", date.join("/")), file)
+    });
+    std::iter::once(last)
+        .chain(days)
+        // A file that is missing would be read as empty preferences.
+        .filter(|(_, file)| file.is_file())
+        .filter_map(|(name, file)| {
+            let (bytes, _) = winhance_power::storage::read_preferences(&file).ok()?;
+            Some((name, backup(&serde_json::from_slice(&bytes).ok()?)))
+        })
+        .collect()
+}
+pub fn recover(h: HWND, anchor: HWND, path: &Path) -> Result<Option<&'static str>, String> {
     let mut edit = editor::Edit::open(path)?;
     if edit.prefs.using_backup() {
         if !confirm(
@@ -340,18 +361,35 @@ pub fn recover(h: HWND, path: &Path) -> Result<Option<&'static str>, String> {
         edit.persist(path, || true)?;
         return Ok(Some("Preferências recuperadas da cópia local."));
     }
-    let previous = path.with_extension("json.bak");
-    if !previous.is_file() {
+    let now = backup(&edit.prefs.data);
+    let found = offers(path);
+    if found.is_empty() {
         return Err("Ainda não existe uma cópia local.".into());
     }
-    let (bytes, _) =
-        winhance_power::storage::read_preferences(&previous).map_err(|e| e.to_string())?;
-    let doc = backup(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?);
-    merge(&mut edit.prefs.data, &doc)?;
-    if !confirm(
-        h,
-        "Recuperar os perfis de energia da última cópia local? As restantes preferências serão mantidas.",
-    ) {
+    let items: Vec<_> = found
+        .iter()
+        .map(|(name, doc)| {
+            let same = *doc == now;
+            let note = if same {
+                " · igual ao que tem agora"
+            } else {
+                ""
+            };
+            let mut item = crate::ui::choice(format!("{name}{note}"), false);
+            item.enabled = !same;
+            item
+        })
+        .collect();
+    let Some(index) = crate::ui::menu(h, anchor, false, &items) else {
+        return Ok(None);
+    };
+    let (name, doc) = &found[index];
+    merge(&mut edit.prefs.data, doc)?;
+    let text = format!(
+        "Recuperar os perfis de energia? Cópia: {}. As restantes preferências serão mantidas.",
+        name.to_lowercase()
+    );
+    if !confirm(h, &text) {
         return Ok(None);
     }
     edit.persist(path, || true)?;
@@ -378,6 +416,40 @@ mod tests {
             wide(r#""C:/Program Files/Winhance.exe" --native-logon"#)
         );
         assert!(command(Path::new(&"x".repeat(265))).is_err());
+    }
+    #[test]
+    fn the_list_of_copies_names_the_days_and_skips_damaged_ones() {
+        let root = std::env::temp_dir().join(format!("winhance-offers-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Copias")).unwrap();
+        let path = root.join("UserPreferences.json");
+        let plan = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let state = |hz: u32| json!({"Other": 1, HZ: {plan: [{"MonitorId":"panel","Hertz":hz}]}});
+        let write = |name: &str, text: String| std::fs::write(root.join(name), text).unwrap();
+        assert!(offers(&path).is_empty());
+        write("UserPreferences.json.bak", state(60).to_string());
+        write(
+            "Copias/UserPreferences-2026-12-28.json",
+            state(75).to_string(),
+        );
+        write(
+            "Copias/UserPreferences-2026-12-29.json",
+            state(144).to_string(),
+        );
+        write("Copias/UserPreferences-2026-12-27.json", "{broken".into());
+        let found = offers(&path);
+        let names: Vec<_> = found.iter().map(|copy| copy.0.as_str()).collect();
+        let want = [
+            "Antes da última gravação",
+            "Antes das alterações de 29/12/2026",
+            "Antes das alterações de 28/12/2026",
+        ];
+        assert_eq!(names, want);
+        // The chosen copy brings its profiles back and nothing else.
+        let mut now = json!({"Other": 2, HZ: {plan: [{"MonitorId":"panel","Hertz":144}]}});
+        assert_eq!(found[1].1, backup(&now), "this one is shown as equal");
+        merge(&mut now, &found[2].1).unwrap();
+        assert_eq!((&now[HZ], &now["Other"]), (&state(75)[HZ], &json!(2)));
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn profile_roundtrip() {

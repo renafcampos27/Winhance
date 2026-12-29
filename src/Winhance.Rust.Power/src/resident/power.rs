@@ -1,8 +1,10 @@
 use crate::preferences::Preferences;
 use serde::Deserialize;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::System::Power::*;
 use winhance_power::{Guid, active_scheme, visit_plans};
 
@@ -113,12 +115,50 @@ fn has_battery() -> bool {
         && status.BatteryFlag & 128 == 0
 }
 
+/// Set while presses of the plan key wait behind a change of plan.
+pub static MOVE_ON: AtomicBool = AtomicBool::new(false);
+/// Windows, for a plan chosen with a shortcut. When more presses wait, this plan
+/// is only passed on the way, and its values are not worth the time. Remembers
+/// that it said so.
+#[derive(Default)]
+struct Shortcut(Cell<bool>);
+impl PowerIo for Shortcut {
+    fn active(&self) -> Result<Guid, u32> {
+        WindowsPower.active()
+    }
+    fn read(&self, scheme: Guid, key: Key) -> Result<u32, u32> {
+        WindowsPower.read(scheme, key)
+    }
+    fn write(&mut self, scheme: Guid, key: Key, value: u32) -> Result<(), u32> {
+        WindowsPower.write(scheme, key, value)
+    }
+    fn activate(&mut self, scheme: Guid) -> Result<(), u32> {
+        WindowsPower.activate(scheme)
+    }
+    fn passing(&self) -> bool {
+        self.0.set(self.0.get() || MOVE_ON.load(Ordering::Relaxed));
+        self.0.get()
+    }
+    // The icon does that after every change of plan, and says so if it fails.
+    fn checked_later(&self) -> bool {
+        true
+    }
+}
+
 include!("integrity.rs");
 trait PowerIo {
     fn active(&self) -> Result<Guid, u32>;
     fn read(&self, scheme: Guid, key: Key) -> Result<u32, u32>;
     fn write(&mut self, scheme: Guid, key: Key, value: u32) -> Result<(), u32>;
     fn activate(&mut self, scheme: Guid) -> Result<(), u32>;
+    /// The person already went on to another plan.
+    fn passing(&self) -> bool {
+        false
+    }
+    /// A check of the processor values follows by itself some seconds later.
+    fn checked_later(&self) -> bool {
+        false
+    }
 }
 
 struct WindowsPower;
@@ -213,6 +253,9 @@ fn apply_checked(
     retry_write: bool,
     save: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    if io.passing() {
+        return Ok(());
+    }
     let previous: Vec<_> = entries
         .iter()
         .map(|entry| {
@@ -227,6 +270,10 @@ fn apply_checked(
                 })
         })
         .collect::<Result<_, _>>()?;
+    // From the first write on, all values are written. They are only not checked.
+    if io.passing() {
+        return Ok(());
+    }
     let mut attempted = Vec::new();
     let mut may_retry = retry_write;
     let result = (|| {
@@ -262,25 +309,31 @@ fn apply_checked(
         // one additional activation after two resets. Ordinary edits keep their bound.
         let retries = if retry_write { 2 } else { 1 };
         for round in 0..=retries {
+            if io.passing() {
+                return Ok(());
+            }
             let mut retry = Vec::new();
             for &(entry, old) in &previous {
                 let actual = read_back(io, scheme, entry)?;
                 if actual == entry.value {
                     continue;
                 }
-                if !entry.retry_cpu_zero || entry.value != 0 || round == retries {
+                let reset_zero = entry.retry_cpu_zero && entry.value == 0;
+                if reset_zero && round == retries && io.checked_later() {
+                    // Sometimes Windows insists for a moment. That is no reason to
+                    // take the chosen plan back.
+                    continue;
+                }
+                if !reset_zero || round == retries {
                     return Err(mismatch(entry, entry.value, actual, pt));
                 }
-                crate::history::record(&format!(
-                    "Plano {scheme} · {} ({}) · Windows {actual}, guardado 0 · repetição {}/{}",
-                    entry.name,
-                    if entry.key.ac { "AC" } else { "DC" },
-                    round + 1,
-                    retries
-                ));
                 retry.push((entry, old));
             }
             if retry.is_empty() {
+                // One entry a day tells enough. A failure is written in full.
+                if round > 0 && retry_write {
+                    crate::history::corrected(scheme);
+                }
                 break;
             }
             for (entry, old) in retry {
@@ -454,6 +507,8 @@ fn activate_checked(
 }
 
 // The caller holds the shared energy edit lock throughout this operation.
+// Says whether the plan was remembered. That is always so for a shortcut, except
+// when more presses made it a plan that is only passed.
 fn activate_installed(
     path: &Path,
     plan: Guid,
@@ -478,24 +533,34 @@ fn activate_installed(
             .map_err(|e| format!("Não foi possível ler o plano atual (Windows {e})."))?,
     };
     let entries = profile_entries(plan, prefs, force)?;
-    activate_checked(&mut io, before, plan, &entries, prefs.portuguese(), || {
+    let save = || {
         if remember {
             prefs
                 .remember(path, plan, || WindowsPower.active() == Ok(plan))
                 .map_err(|e| format!("Não foi possível guardar o plano escolhido. {e}"))?;
         }
         Ok(())
-    })?;
+    };
+    let pt = prefs.portuguese();
+    let mut passed = false;
+    if matches!(selection, Selection::Shortcut) {
+        let mut io = Shortcut::default();
+        activate_checked(&mut io, before, plan, &entries, pt, save)?;
+        passed = io.0.get();
+    } else {
+        activate_checked(&mut io, before, plan, &entries, pt, save)?;
+    }
     if before != plan {
         crate::history::plan_changed(prefs, before, plan, cause);
     }
-    Ok(remember)
+    Ok(remember && !passed)
 }
 
-pub fn select(path: &Path, plan: &str, cause: &str) -> Result<(), String> {
+/// False when more presses of the key already go on to another plan.
+pub fn select(path: &Path, plan: &str, cause: &str) -> Result<bool, String> {
     let _guard = lock_edits()?;
     let prefs = Preferences::read(path).map_err(|error| error.to_string())?;
-    activate_installed(path, plan.parse()?, &prefs, Selection::Shortcut, cause).map(|_| ())
+    activate_installed(path, plan.parse()?, &prefs, Selection::Shortcut, cause)
 }
 
 pub fn automate(path: &Path, plan: &str, cause: &str) -> Result<(), String> {
@@ -566,9 +631,13 @@ mod tests {
         activations: usize,
         pending: Option<HashMap<Key, u32>>,
         reset_cpu_zero: usize,
+        checked_later: bool,
     }
 
     impl PowerIo for FakePower {
+        fn checked_later(&self) -> bool {
+            self.checked_later
+        }
         fn active(&self) -> Result<Guid, u32> {
             Ok(self.active)
         }
@@ -615,6 +684,7 @@ mod tests {
             activations: 0,
             pending: None,
             reset_cpu_zero: 0,
+            checked_later: false,
         }
     }
 
@@ -728,6 +798,8 @@ mod tests {
 
     /// One value per plan, as in Windows.
     struct Plans {
+        /// Presses that come in after so many questions about them.
+        patience: Cell<u32>,
         active: Guid,
         values: HashMap<(String, Key), u32>,
         steps: Vec<String>,
@@ -749,6 +821,11 @@ mod tests {
             self.active = plan;
             Ok(())
         }
+        fn passing(&self) -> bool {
+            let left = self.patience.get();
+            self.patience.set(left.saturating_sub(1));
+            left == 0
+        }
     }
 
     #[test]
@@ -763,6 +840,7 @@ mod tests {
             "381b4222-f694-41f0-9685-ff5bb260df2e".parse().unwrap(),
         );
         let plans = |levels: [Option<u32>; 4]| Plans {
+            patience: Cell::new(u32::MAX),
             active: from,
             values: [(from, true), (from, false), (to, true), (to, false)]
                 .into_iter()
@@ -792,5 +870,95 @@ mod tests {
         assert_eq!((end, steps.as_str()), ([None, None], "activate"));
         let (end, _) = change(plans([Some(900), Some(900), Some(22), Some(22)]));
         assert_eq!(end, [Some(22), Some(22)]);
+    }
+
+    #[test]
+    fn a_plan_that_is_only_passed_is_never_left_half_written() {
+        let from = scheme();
+        let to: Guid = "9aee83ba-3a57-4b4c-840a-e0267f1c4a86".parse().unwrap();
+        let entries = || -> Vec<Entry> {
+            (1..=3)
+                .map(|n| Entry {
+                    key: Key {
+                        subgroup: from,
+                        setting: format!("{n}81b4222-f694-41f0-9685-ff5bb260df2e")
+                            .parse()
+                            .unwrap(),
+                        ac: true,
+                    },
+                    value: n,
+                    name: String::new(),
+                    retry_cpu_zero: false,
+                })
+                .collect()
+        };
+        let mut seen = Vec::new();
+        for patience in [0, 1, 2, u32::MAX] {
+            let entries = entries();
+            let old = |e: &Entry| ((to.to_string(), e.key), 50);
+            let mut io = Plans {
+                patience: Cell::new(patience),
+                active: from,
+                values: entries.iter().map(old).collect(),
+                steps: Vec::new(),
+            };
+            let saved = Cell::new(false);
+            activate_checked(&mut io, from, to, &entries, true, || {
+                saved.set(true);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(io.active, to, "the plan itself always changes");
+            let written = io
+                .steps
+                .iter()
+                .filter(|step| step.starts_with("write"))
+                .count();
+            assert!(written == 0 || written == 3, "{patience}: {written}");
+            // Only a finished plan is remembered for the next session.
+            assert_eq!(saved.get(), patience == u32::MAX);
+            seen.push(written);
+        }
+        assert_eq!(seen, [0, 0, 3, 3]);
+    }
+
+    #[test]
+    fn a_plan_chosen_with_the_key_stays_when_windows_insists_on_another_minimum() {
+        let before: Guid = "9aee83ba-3a57-4b4c-840a-e0267f1c4a86".parse().unwrap();
+        let entries = validate(snapshot(0), scheme()).unwrap();
+        for later in [true, false] {
+            let mut io = fake(entries[0].key);
+            io.active = before;
+            io.reset_cpu_zero = usize::MAX;
+            io.checked_later = later;
+            let saved = Cell::new(false);
+            let result = activate_checked(&mut io, before, scheme(), &entries, true, || {
+                saved.set(true);
+                Ok(())
+            });
+            assert_eq!((result.is_ok(), saved.get()), (later, later));
+            assert_eq!(io.active, if later { scheme() } else { before });
+        }
+        // Any other value that Windows refuses still takes the change back.
+        let mut other = validate(snapshot(40), scheme()).unwrap();
+        other[0].retry_cpu_zero = false;
+        let mut io = fake(other[0].key);
+        io.active = before;
+        io.checked_later = true;
+        io.pending = Some(HashMap::new());
+        let refused = |io: &mut FakePower| io.values.insert(other[0].key, 5);
+        refused(&mut io);
+        assert!(
+            activate_checked(
+                &mut io,
+                before,
+                scheme(),
+                &other,
+                true,
+                || Err("não".into())
+            )
+            .is_err()
+        );
+        assert_eq!(io.active, before);
     }
 }

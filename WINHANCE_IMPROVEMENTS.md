@@ -688,3 +688,47 @@ Not verified: battery power, and an external screen, whose own brightness Window
 Copies in Downloads
 - Winhance_Rust_Fase27.8.exe, SHA-256 82AB85BBA2C0C09423320D8ADA2C090D7A517755F037C5CDB500DA1C09392786
 - Instalar_Winhance_Rust_Fase27.8.exe, SHA-256 C4BFDB4BB5AA44A8981E0C6F13F4C32C0323DD2F0CFB50D2034F55AD328389A4
+
+### Rust stage 27.9 · Faster answer, screen names, "Ir para", shorter history · 29 December 2026
+
+Four improvements that the person chose from five proposals.
+
+- **The plan message confirms sooner.** 27.8 said "ativo" only after all 74 values were checked. It now says so when Windows reports the plan, and the check goes on behind it. A failed check replaces the message. With the real key, 15 changes each: 2.7 seconds on average before, 0.4 after. In 24 confirmations the plan named was the active one every time.
+- **Not done, because the measurement was against it:** saving 5% instead of 0% for the minimum processor state, and writing the values before the change. Neither made it faster (12 changes each). Windows itself takes 0.6 to 4 seconds for the same change.
+- **Screens have their real names:** "Ecrã do portátil" and the name the screen reports, instead of "Generic PnP Monitor · 5". Equal names get a number. Without an answer from Windows the old name stays.
+- **"Ir para…"** beside the search lists the groups of a page and goes to the chosen one (also Ctrl+G). It is there from four groups on, and is an icon in narrow windows.
+- **The history** has one line for each plan and day for corrected processor values, with the count, instead of up to six lines each time. Plan names replace the long codes. Lines written before stay as they were.
+
+Checked: 184 Rust test runs passed (9, 51 and 124). 285 screens at three scales without a control out of place. The new list 12 of 12 at 100, 125 and 150%, click checks 11 of 11, menu 10 of 10, window 27 of 27, keys and filters 32 of 32, focus 15 of 15, isolated installer 14 of 14. Brightness, screen frequency and closing were tested again with the real key.
+
+Not verified: the message of a failed check, two equal screens (test only), the light theme of the new list. Stage 27.9 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.9.exe, SHA-256 220A1E56AB4216524CFE9C8FABF3ABCB1AEF9E8D6C01CC13F9289F3D86EB7143
+- Instalar_Winhance_Rust_Fase27.9.exe, SHA-256 719FBDDB3823D6388AF91683163E4622321A164E73DFFAF6DB61BC60099CD544
+
+### Rust stage 27.10 · Seven improvements from a wider search · 29 December 2026
+
+Four reviewers looked for improvements and four others tried to refute them. The person chose these seven from the result.
+
+- **Search** ignores accents: "ecra", "suspensao" and "servico" find what they mean, on all three kinds of pages.
+- **Three AI texts** said the opposite of their switch. They now say what it does when it is on.
+- **Advice:** the minimum processor state is advised at 0%, not 100% on the charger. UAC, Smart App Control and the lock screen carry no advice, and their less safe choice asks first. These decisions are in `extras/polish_rust_texts.py` and survive a new export.
+- **Copies of the preferences:** besides the single backup, which every change of plan replaces, the folder Copias keeps how they were before the first change of a day, for the last seven days with changes. Another chosen plan alone makes no copy. "Recuperar uma cópia local" lists them and marks those that equal the present state.
+- **Plans** keep the order of the plan key, whatever is active, with the symbols of the message, and different frequencies name their screen.
+- **The open window** follows the battery, reads again when the person comes back after ten seconds, drops "X está ativo" when the plan changed elsewhere, and no longer reads everything for each function key.
+- **Several presses of the plan key:** a plan that is only passed is activated but not checked. Its values are written all or not at all, and it is not remembered. A full turn back to it finishes it.
+
+Found while testing and fixed: when Windows insisted on 5% for a saved 0%, the app took the whole change of plan back (also on 27 December, with an older version). With the key or the icon menu the chosen plan now stays, and the check that follows six seconds later puts the 0% back or says that it could not.
+
+Measured in turns with 27.9, four rounds, from the last press to "ativo": two presses 4.7 to 3.0 seconds, three 1.6 to 1.0, four 0.7 to 0.2. Windows itself varies a lot. In the last series all 74 values and the remembered plan were right after each of 15 bursts, 45 fast presses all counted, and "ativo" named the active plan 17 of 17 times. Brightness, frequency and closing were tested again with the real key.
+
+197 Rust test runs passed (9, 55 and 133). Window checks: 11, 10, 27, 32, 15, 12 and 6, isolated installer 14 of 14. The click checks failed in 2 of 12 runs over the last builds. 27.9 failed in the same way in 1 of 5 runs in turns: the menu of a hidden window closes when the PC is in use.
+
+The live tests ran before the last small change, which only touches the list of copies in the window.
+
+Not verified: a second review by others (it could not be run), the insisting Windows after the fix (unit test only), choosing a copy in the real window (the list and the merge are tested, the click is not), high contrast. Stage 27.10 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.10.exe, SHA-256 6E3A1960AC3F2310DC48FB3521126940B734F61F94975B4716795F5801D591BB
+- Instalar_Winhance_Rust_Fase27.10.exe, SHA-256 7E6F13D8986B2026F85AD687F342912C9F25DE8D7A3210C20B2F2D40558186C5

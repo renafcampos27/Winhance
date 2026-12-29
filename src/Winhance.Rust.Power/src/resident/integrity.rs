@@ -50,7 +50,7 @@ fn reconcile(
     verify_only: bool,
 ) -> Result<bool, String> {
     require_active(io, plan)?;
-    let mut differences = Vec::new();
+    let mut different = false;
     for e in entries {
         let v = read_back(io, plan, e)?;
         if v != e.value {
@@ -63,22 +63,14 @@ fn reconcile(
                     e.value
                 ));
             }
-            differences.push(format!(
-                "{} ({}) · Windows {v}, guardado {}",
-                e.name,
-                if e.key.ac { "AC" } else { "DC" },
-                e.value
-            ));
+            different = true;
         }
     }
-    if differences.is_empty() {
+    if !different {
         return Ok(false);
     }
-    crate::history::record(&format!(
-        "Diferença de CPU em {plan} · {}",
-        differences.join(" · ")
-    ));
     apply(io, plan, entries, true)?;
+    crate::history::corrected(plan);
     Ok(true)
 }
 pub fn watched_minima(path: &Path, id: &str) -> Result<Vec<Guid>, String> {
@@ -120,13 +112,5 @@ pub fn audit_scoped(
     if minima_only {
         entries.retain(|e| e.retry_cpu_zero);
     }
-    let result = reconcile(&mut WindowsPower, plan, &entries, verify);
-    if minima_only && !matches!(result, Ok(false)) {
-        let status = match &result {
-            Ok(_) => "corrigido",
-            Err(_) => "não confirmado",
-        };
-        crate::history::record(&format!("Mínimos da CPU · {plan} · {status}"));
-    }
-    result
+    reconcile(&mut WindowsPower, plan, &entries, verify)
 }

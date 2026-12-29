@@ -1,6 +1,7 @@
 //! What Windows and the saved preferences say right now.
 use crate::automation::Config;
 use crate::editor::Setting;
+use crate::runtime::flyout::Symbol;
 use crate::{catalog, options, power, preferences::Preferences, system, tweaks};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -18,6 +19,7 @@ pub struct Plan {
     pub drift: Vec<String>,
     pub has_profile: bool,
     pub rates: Vec<(String, u32)>,
+    pub symbol: Symbol,
 }
 #[derive(Clone)]
 pub struct Screen {
@@ -86,6 +88,7 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
         drift: vec![],
         has_profile: !saved.is_empty(),
         rates: options::saved_rates(prefs, id),
+        symbol: Symbol::of_plan(power::personality(id)),
     };
     for entry in catalog::per_plan().filter(|entry| entry.processor()) {
         let Some(setting) = power::read_setting(id, entry, battery) else {
@@ -103,20 +106,38 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
     plan
 }
 
+/// The plans of the icon menu come first, in the order of the plan key. The
+/// others keep the order of Windows. The active plan does not move.
+fn place(prefs: &Preferences, plan: Guid) -> usize {
+    let slots = prefs.data["TrayPowerPlanGuids"].as_array();
+    let same = |slot: &serde_json::Value| {
+        slot.as_str().and_then(|id| id.parse::<Guid>().ok()) == Some(plan)
+    };
+    slots
+        .and_then(|slots| slots.iter().take(3).position(same))
+        .unwrap_or(usize::MAX)
+}
+
 fn read_screens() -> Vec<Screen> {
-    display::screens()
+    let found = display::screens();
+    let ids: Vec<_> = found
+        .iter()
+        .map(|screen| (screen.monitor.clone(), screen.label.clone()))
+        .collect();
+    found
         .into_iter()
-        .map(|screen| Screen {
+        .zip(winhance_power::panel::names(&ids))
+        .map(|(screen, name)| Screen {
             rates: crate::display::rates(&screen),
             id: screen.monitor,
-            name: screen.label,
+            name,
             size: (screen.mode.dmPelsWidth, screen.mode.dmPelsHeight),
             hertz: screen.mode.dmDisplayFrequency,
         })
         .collect()
 }
 
-fn power_source() -> String {
+pub fn power_source() -> String {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
         return String::new();
@@ -161,7 +182,7 @@ impl Snapshot {
             names.push((*id, name));
             true
         });
-        names.sort_by_key(|(id, _)| Some(*id) != active);
+        names.sort_by_key(|(id, _)| place(&prefs, *id));
         let editing = editing
             .filter(|id| names.iter().any(|(known, _)| known == id))
             .or(active);
@@ -196,6 +217,19 @@ impl Snapshot {
                 .map_or_else(|| "Plano em falta".into(), |plan| plan.name.clone()),
         )
     }
+}
+
+#[test]
+fn plans_keep_the_order_of_the_key_whatever_is_active() {
+    let id = |n: u8| format!("{n}81b4222-f694-41f0-9685-ff5bb260df2e");
+    let mut prefs = Preferences::default();
+    prefs.data = serde_json::json!({"TrayPowerPlanGuids": [id(3), id(1).to_uppercase(), id(2)]});
+    let mut plans: Vec<u8> = vec![5, 1, 2, 4, 3];
+    plans.sort_by_key(|n| place(&prefs, id(*n).parse().unwrap()));
+    assert_eq!(plans, [3, 1, 2, 5, 4]);
+    prefs.data = serde_json::Value::Null;
+    plans.sort_by_key(|n| place(&prefs, id(*n).parse().unwrap()));
+    assert_eq!(plans, [3, 1, 2, 5, 4]);
 }
 
 #[test]

@@ -3,7 +3,7 @@ use crate::actions::Cmd;
 use crate::automation::{Config, file_name};
 use crate::catalog::{self, Entry};
 use crate::editor::Setting;
-use crate::model::{Plan, Snapshot, difference};
+use crate::model::{Plan, Screen, Snapshot, difference};
 use crate::rules::Change;
 use crate::software::{self, Task, Way};
 use crate::theme::Tone;
@@ -207,23 +207,39 @@ impl Show {
     }
 }
 
+/// Lower case without accents, so that "ecra" finds "Ecrã".
+fn plain(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
 pub fn build(app: &App) -> Vec<Item> {
-    let search = app.search.trim().to_lowercase();
+    let search = plain(app.search.trim());
     match app.page {
-        page if page.option_page() => {
-            options_page(app.page, &app.data, &search, app.tab, app.show)
-        }
+        page if page.option_page() => options_page(app.page, &app.data, &search, app.tab, app.show),
         Page::Apps => software_page(app, &search),
         page => content(page, &app.data, &search, app.light),
     }
 }
 fn content(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> {
-    let search = search.trim().to_lowercase();
+    let search = plain(search.trim());
     if page.per_plan() && !search.is_empty() {
         return settings(data, |entry| {
             [&entry.title, &entry.detail, &entry.group]
                 .iter()
-                .any(|text| text.to_lowercase().contains(&search))
+                .any(|text| plain(text).contains(&search))
         });
     }
     match page {
@@ -263,7 +279,7 @@ fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize, show: Sho
         if !search.is_empty() {
             return [&tweak.title, &tweak.detail, &tweak.group]
                 .iter()
-                .any(|text| text.to_lowercase().contains(search));
+                .any(|text| plain(text).contains(search));
         }
         match (page, tweak.page) {
             (Page::Privacy, Place::Privacy) => tab == usize::from(tweak.intelligence()),
@@ -403,6 +419,7 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
         controls = controls.into_iter().map(|c| c.enabled(false)).collect();
     }
     Card {
+        symbol: None,
         icon: tweak_icon(tweak),
         title: tweak.title.clone(),
         detail: tweak.detail.clone(),
@@ -423,7 +440,7 @@ fn software_page(app: &App, search: &str) -> Vec<Item> {
         if search.is_empty() {
             item.kind as usize == app.tab
         } else {
-            text.iter().any(|text| text.to_lowercase().contains(search))
+            text.iter().any(|text| plain(text).contains(search))
         }
     };
     let cards = software::all().iter().filter(here).filter_map(|item| {
@@ -476,6 +493,7 @@ fn software_card(
         }
     }
     Card {
+        symbol: None,
         icon: match item.kind {
             software::Kind::Windows => "\u{E71D}",
             software::Kind::Feature => "\u{E950}",
@@ -499,17 +517,37 @@ fn range(plan: &Plan) -> String {
     }
 }
 
+/// The saved frequencies of a plan. Different ones name their screen.
+fn rate_text(rates: &[(String, u32)], screens: &[Screen]) -> Option<String> {
+    let first = rates.first()?.1;
+    if rates.iter().all(|rate| rate.1 == first) {
+        return Some(format!("Ecrã a {first} Hz"));
+    }
+    let find = |id: &str| {
+        screens
+            .iter()
+            .find(|screen| screen.id.eq_ignore_ascii_case(id))
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for (id, hertz) in rates {
+        // The panel of a laptop can get another number from Windows.
+        let screen = find(id).or_else(|| find(&winhance_power::panel::replacement(id)?));
+        let name = screen.map_or("Outro ecrã", |screen| &screen.name);
+        let part = format!("{name} a {hertz} Hz");
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    Some(parts.join(" · "))
+}
+
 fn plans(data: &Snapshot) -> Vec<Item> {
     let mut items = vec![Item::Group("Planos instalados".into())];
     for plan in &data.plans {
         let active = data.active == Some(plan.id);
         let mut detail = range(plan);
-        let mut rates: Vec<_> = plan.rates.iter().map(|rate| rate.1).collect();
-        rates.sort_unstable();
-        rates.dedup();
-        if !rates.is_empty() {
-            let rates: Vec<_> = rates.iter().map(|hz| format!("{hz} Hz")).collect();
-            detail += &format!(" · Ecrã a {}", rates.join(" e "));
+        if let Some(rates) = rate_text(&plan.rates, &data.screens) {
+            detail += &format!(" · {rates}");
         }
         let mut controls = Vec::new();
         if !plan.drift.is_empty() {
@@ -541,7 +579,8 @@ fn plans(data: &Snapshot) -> Vec<Item> {
             Cmd::Manage(plan.id),
         ));
         items.push(Item::Card(Card {
-            icon: if active { "\u{E73E}" } else { "\u{EC4A}" },
+            icon: "\u{EC4A}",
+            symbol: Some(plan.symbol),
             title: plan.name.clone(),
             detail,
             pills: if active {
@@ -639,6 +678,7 @@ fn system_card(state: &system::State, entry: &'static Entry) -> Card {
         None => format!("{}. Pede autorização de administrador", toggle.name),
     };
     Card {
+        symbol: None,
         icon: entry.icon(),
         title: entry.title.clone(),
         detail: entry.detail.clone(),
@@ -747,6 +787,7 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
         });
     }
     Card {
+        symbol: None,
         icon: entry.icon(),
         title: entry.title.clone(),
         detail: entry.detail.clone(),
@@ -1070,8 +1111,8 @@ fn preferences(data: &Snapshot, light: bool) -> Vec<Item> {
         ),
         (
             "\u{E777}",
-            "Recuperar a última cópia local",
-            "Usa a cópia que o Winhance faz antes de cada gravação",
+            "Recuperar uma cópia local",
+            "O Winhance guarda uma cópia por cada dia com alterações, até 7, e outra antes de cada gravação",
             "Recuperar…",
             Cmd::Recover,
         ),
@@ -1193,9 +1234,17 @@ mod tests {
             let short = titles(&app);
             assert_eq!(short.contains(&tweak.title), listed, "{show:?} {state}");
             assert!(short.iter().all(|title| all.contains(title)));
-            let pill = if show == Show::Advice { "Recomendado" } else { "Predefinição" };
+            let pill = if show == Show::Advice {
+                "Recomendado"
+            } else {
+                "Predefinição"
+            };
             for card in cards(&build(&app)) {
-                assert!(!card.pills.iter().any(|(_, text)| *text == pill), "{}", card.title);
+                assert!(
+                    !card.pills.iter().any(|(_, text)| *text == pill),
+                    "{}",
+                    card.title
+                );
             }
         }
         // The choice also narrows a search, and an empty list says why.
@@ -1208,19 +1257,29 @@ mod tests {
     #[test]
     fn a_plan_that_windows_changed_says_which_way_the_repair_goes() {
         let mut data = sample();
-        let line = "Estado mínimo do processador: o Windows tem 5% e o valor guardado é 0% (corrente)";
+        let line =
+            "Estado mínimo do processador: o Windows tem 5% e o valor guardado é 0% (corrente)";
         data.plans[0].drift = vec![line.into()];
         let items = plans(&data);
         let card = cards(&items)[0];
         assert_eq!(card.warning, line);
-        let repair = card.controls.iter().find(|c| matches!(c.cmd, Cmd::Repair(_))).unwrap();
+        let repair = card
+            .controls
+            .iter()
+            .find(|c| matches!(c.cmd, Cmd::Repair(_)))
+            .unwrap();
         assert_eq!(repair.text, "Repor no Windows");
         assert!(repair.name.contains("no Windows os valores guardados"));
         assert!(repair.hint.contains("Escreve no Windows") && repair.hint.contains("não mudam"));
         // A plan without a difference has no such button.
         data.plans[0].drift.clear();
         let items = plans(&data);
-        assert!(!cards(&items)[0].controls.iter().any(|c| matches!(c.cmd, Cmd::Repair(_))));
+        assert!(
+            !cards(&items)[0]
+                .controls
+                .iter()
+                .any(|c| matches!(c.cmd, Cmd::Repair(_)))
+        );
         assert_eq!(sentence("o Windows tem 5%"), "O Windows tem 5%");
         assert_eq!(sentence(""), "");
     }
@@ -1263,6 +1322,8 @@ mod tests {
             tab: 0,
             filter: Filter::All,
             show: Show::All,
+            groups: 0,
+            read: std::time::Instant::now(),
             apps: Default::default(),
             explorer: false,
         }
@@ -1281,6 +1342,53 @@ mod tests {
         let options = count(Page::Privacy) + count(Page::System) + count(Page::Customize);
         assert_eq!(options, tweaks::all().len());
         assert_eq!(count(Page::Apps), software::all().len());
+    }
+    #[test]
+    fn search_ignores_accents_and_capitals() {
+        assert_eq!(
+            plain("ECRÃ, Suspensão e Câmara"),
+            "ecra, suspensao e camara"
+        );
+        assert_eq!(plain("a\u{303}"), "a");
+        let mut app = view(sample());
+        let mut found = |page: Page, text: &str| {
+            (app.page, app.search) = (page, text.into());
+            cards(&build(&app)).len()
+        };
+        for (page, bare, full) in [
+            (Page::Energy, "suspensao", "Suspensão"),
+            (Page::System, "servico", "serviço"),
+            (Page::Apps, "camara", "CÂMARA"),
+        ] {
+            let count = found(page, bare);
+            assert!(count > 0, "{bare}");
+            assert_eq!(count, found(page, full), "{bare}");
+        }
+    }
+    #[test]
+    fn different_frequencies_name_their_screen() {
+        let screen = |id: &str, name: &str| Screen {
+            id: id.into(),
+            name: name.into(),
+            size: (0, 0),
+            hertz: 0,
+            rates: vec![],
+        };
+        let screens = [screen("A", "Ecrã do portátil"), screen("B", "LG ULTRAGEAR")];
+        let text = |rates: &[(&str, u32)]| {
+            let rates: Vec<_> = rates.iter().map(|(id, hz)| (id.to_string(), *hz)).collect();
+            rate_text(&rates, &screens)
+        };
+        assert_eq!(text(&[]), None);
+        assert_eq!(text(&[("a", 144), ("b", 144)]).unwrap(), "Ecrã a 144 Hz");
+        assert_eq!(
+            text(&[("a", 60), ("b", 144)]).unwrap(),
+            "Ecrã do portátil a 60 Hz · LG ULTRAGEAR a 144 Hz"
+        );
+        assert_eq!(
+            text(&[("a", 60), ("gone", 144), ("gone too", 144)]).unwrap(),
+            "Ecrã do portátil a 60 Hz · Outro ecrã a 144 Hz"
+        );
     }
     #[test]
     fn search_covers_all_tabs_and_filters_apps() {

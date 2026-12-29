@@ -308,6 +308,20 @@ impl Canvas {
         };
         self.shape(area, (r.right - r.left) as f32 / 2.0, color);
     }
+    /// The pixels that `r` covers, for a picture that is made to measure.
+    pub fn place(&self, r: Rect) -> RECT {
+        self.px(r)
+    }
+    /// A square picture with its top left corner at `x`, `y` of `place`.
+    pub fn picture(&self, x: i32, y: i32, side: i32, pixels: &[u32]) {
+        unsafe { GdiFlush() };
+        for (index, pixel) in pixels.iter().enumerate() {
+            let (px, py) = (x + index as i32 % side, y + index as i32 / side);
+            if (0..self.width).contains(&px) && (0..self.height).contains(&py) {
+                unsafe { *self.bits.add((py * self.width + px) as usize) = *pixel };
+            }
+        }
+    }
     pub fn fill(&self, r: Rect, color: u32) {
         self.shape(self.px(r), 0.0, color);
     }

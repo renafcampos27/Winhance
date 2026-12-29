@@ -12,6 +12,7 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 use winhance_power::Guid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +41,10 @@ pub enum Cmd {
     PickFilter,
     /// Which options a page lists: all, or only those that differ.
     PickShow,
+    /// Scrolls to one of the groups of the page.
+    Jump,
+    /// The icon got a function key.
+    KeySeen,
     /// The list of keyboard shortcuts.
     Help,
     Software(Task, &'static str),
@@ -113,6 +118,7 @@ impl Cmd {
                 | Self::PickTweak(_)
                 | Self::PickFilter
                 | Self::PickShow
+                | Self::Jump
                 | Self::Help
                 | Self::Key(_)
                 | Self::Quick
@@ -203,13 +209,18 @@ pub fn capture(fresh_screens: bool) {
         (editing, screens)
     });
     let data = Snapshot::capture(editing, screens);
-    with(|app| app.data = data);
+    with(|app| (app.data, app.read) = (data, Instant::now()));
 }
 
 fn run(main: HWND, cmd: Cmd, anchor: HWND) {
     let page = with(|app| app.page);
     let keep = !matches!(cmd, Cmd::Go(_) | Cmd::Edit(_) | Cmd::Search | Cmd::Tab(_));
-    let quiet = matches!(cmd, Cmd::Sync(_) | Cmd::Search | Cmd::AppNews | Cmd::Tab(_));
+    let quiet = matches!(
+        cmd,
+        Cmd::Sync(_) | Cmd::Search | Cmd::AppNews | Cmd::Tab(_) | Cmd::KeySeen
+    );
+    let sync = matches!(cmd, Cmd::Sync(_));
+    let active = with(|app| app.data.active);
     // The note about running work stays until the work ends.
     if !quiet && with(|app| app.apps.work.is_none()) {
         with(|app| app.notice = None);
@@ -230,6 +241,15 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             capture(false);
             notice(Tone::Bad, error);
         }
+    }
+    if sync {
+        with(|app| {
+            // The plan changed elsewhere, so "X está ativo" is no longer true.
+            let old = app.data.active != active && app.apps.work.is_none();
+            if old && app.notice.as_ref().is_some_and(|n| n.0 == Tone::Good) {
+                app.notice = None;
+            }
+        });
     }
     refresh_window(main, keep && page == with(|app| app.page));
     // Dialogs and the authorization request leave no control in use.
@@ -440,6 +460,19 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             if let Some(index) = ui::menu(main, anchor, false, &items) {
                 with(|app| app.show = pages::SHOWS[index]);
             }
+        }
+        Cmd::KeySeen => {}
+        Cmd::Jump => {
+            let (groups, now) = ui::groups();
+            let items: Vec<_> = groups
+                .iter()
+                .enumerate()
+                .map(|(index, name)| choice(name.clone(), index == now))
+                .collect();
+            if let Some(index) = ui::menu(main, anchor, false, &items) {
+                ui::show_group(index);
+            }
+            return Ok(Outcome::Nothing);
         }
         Cmd::Software(task, id) => return software_task(main, task, id),
         Cmd::AppNews => app_news(),
@@ -683,7 +716,13 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
                 &preferences_path()?,
             )?));
         }
-        Cmd::Recover => return Ok(finished(options::recover(main, &preferences_path()?)?)),
+        Cmd::Recover => {
+            return Ok(finished(options::recover(
+                main,
+                anchor,
+                &preferences_path()?,
+            )?));
+        }
         Cmd::Quick => return quick(main, anchor),
         Cmd::More => return more(main, anchor),
         Cmd::Help => help(main),
@@ -901,6 +940,7 @@ Ctrl+1 a Ctrl+9 e Ctrl+0\tAbrir uma das dez primeiras páginas\n\
 Ctrl+vírgula\tAbrir as Definições\n\
 Ctrl+Tab\tSecção seguinte da página (com Shift, a anterior)\n\
 Ctrl+F\tPesquisar na página\n\
+Ctrl+G\tIr para um grupo da página\n\
 Esc\tApagar a pesquisa ou repor o número que estava\n\
 Seta para cima ou para baixo\tAumentar ou diminuir um número\n\
 Enter\tGravar um número ou usar o botão escolhido\n\

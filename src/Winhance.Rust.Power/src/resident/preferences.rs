@@ -145,8 +145,74 @@ impl Preferences {
         };
         let mut bytes = serde_json::to_vec_pretty(&self.data)?;
         bytes.push(b'\n');
-        write_json_atomic(path, Some(&backup), &bytes, guard)
+        let before = (!self.using_backup())
+            .then(|| fs::read(path).ok())
+            .flatten();
+        write_json_atomic(path, Some(&backup), &bytes, guard)?;
+        // The preferences are saved. A copy that fails is no reason to say otherwise.
+        if let Some(before) = before {
+            let _ = keep_copy(path, &before, &crate::history::today());
+        }
+        Ok(())
     }
+}
+
+const COPIES: usize = 7;
+fn copy_day(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let day = name
+        .strip_prefix("UserPreferences-")?
+        .strip_suffix(".json")?;
+    let digit = |(index, c): (usize, char)| match index {
+        4 | 7 => c == '-',
+        _ => c.is_ascii_digit(),
+    };
+    (day.len() == 10 && day.chars().enumerate().all(digit)).then(|| day.to_owned())
+}
+/// The copies of earlier days with their date, the newest first.
+pub fn copies(path: &Path) -> Vec<(String, PathBuf)> {
+    let folder = path.with_file_name("Copias");
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut found: Vec<_> = files
+        .filter_map(|file| Some((copy_day(&file.path())?, file.path())))
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found
+}
+/// The single backup next to the preferences is replaced with every change of
+/// plan. This keeps how they were before the first change of a day, for the last
+/// seven days on which something else than the chosen plan was different.
+fn keep_copy(path: &Path, before: &[u8], day: &str) -> io::Result<()> {
+    let known = copies(path);
+    if known.iter().any(|copy| copy.0 == day) {
+        return Ok(());
+    }
+    let compare = |bytes: &[u8]| -> io::Result<Value> {
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let mut data: Value = serde_json::from_slice(text)?;
+        if let Some(data) = data.as_object_mut() {
+            data.remove("LastSelectedPowerPlanGuid");
+        }
+        Ok(data)
+    };
+    let new = compare(before)?;
+    if let Some((_, file)) = known.first()
+        && fs::read(file)
+            .and_then(|bytes| compare(&bytes))
+            .is_ok_and(|old| old == new)
+    {
+        return Ok(());
+    }
+    let folder = path.with_file_name("Copias");
+    reject_reparse_point(&folder)?;
+    fs::create_dir_all(&folder)?;
+    let file = folder.join(format!("UserPreferences-{day}.json"));
+    write_json_atomic(&file, None, before, || true)?;
+    for (_, old) in copies(path).into_iter().skip(COPIES) {
+        reject_reparse_point(&old)?;
+        fs::remove_file(old)?;
+    }
+    Ok(())
 }
 
 fn system_portuguese() -> bool {
@@ -215,9 +281,8 @@ mod tests {
         );
         let backup = path.with_extension("json.bak");
         assert_eq!(fs::read_to_string(&backup).unwrap(), old_json);
-        fs::remove_file(backup).unwrap();
-        fs::remove_file(path).unwrap();
-        fs::remove_dir(root).unwrap();
+        assert_eq!(fs::read_to_string(&copies(&path)[0].1).unwrap(), old_json);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -251,5 +316,67 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn copies_keep_the_last_seven_days_with_changes() {
+        let root = fixture();
+        let path = root.join("UserPreferences.json");
+        let state = |profile: u32, plan: &str| {
+            serde_json::json!({"Profile": profile, "LastSelectedPowerPlanGuid": plan})
+                .to_string()
+                .into_bytes()
+        };
+        let days = || {
+            copies(&path)
+                .into_iter()
+                .map(|copy| copy.0)
+                .collect::<Vec<_>>()
+        };
+        keep_copy(&path, &state(1, "a"), "2026-12-01").unwrap();
+        // The second change of a day keeps how the day began.
+        keep_copy(&path, &state(2, "a"), "2026-12-01").unwrap();
+        assert_eq!(fs::read(&copies(&path)[0].1).unwrap(), state(1, "a"));
+        // Another plan alone is not worth a copy, however many days it goes on.
+        for day in 2..=9 {
+            keep_copy(&path, &state(1, "b"), &format!("2026-12-0{day}")).unwrap();
+        }
+        assert_eq!(days(), ["2026-12-01"]);
+        let other = root.join("Copias").join("notas.json");
+        fs::write(&other, "{}").unwrap();
+        for day in 10..=18 {
+            keep_copy(&path, &state(day, "a"), &format!("2026-12-{day}")).unwrap();
+        }
+        assert_eq!(days().len(), COPIES);
+        assert_eq!(
+            (days()[0].as_str(), days()[6].as_str()),
+            ("2026-12-18", "2026-12-12")
+        );
+        assert!(other.is_file(), "only its own copies are removed");
+        // Something that cannot be read as preferences is not a copy.
+        assert!(keep_copy(&path, b"{broken", "2026-12-19").is_err());
+        assert_eq!(days()[0], "2026-12-18");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_makes_the_copy_of_the_day() {
+        let root = fixture();
+        let path = root.join("UserPreferences.json");
+        fs::write(&path, br#"{"Profile":1}"#).unwrap();
+        let mut prefs = Preferences::read(&path).unwrap();
+        prefs.data["Profile"] = 2.into();
+        assert!(prefs.write_checked(&path, || false).is_err());
+        assert!(copies(&path).is_empty(), "nothing was saved");
+        prefs.write(&path).unwrap();
+        prefs.data["Profile"] = 3.into();
+        prefs.write(&path).unwrap();
+        let found = copies(&path);
+        assert_eq!(
+            (found.len(), found[0].0.clone()),
+            (1, crate::history::today())
+        );
+        assert_eq!(fs::read(&found[0].1).unwrap(), br#"{"Profile":1}"#);
+        fs::remove_dir_all(root).unwrap();
     }
 }
