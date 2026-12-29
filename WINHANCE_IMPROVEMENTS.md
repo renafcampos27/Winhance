@@ -732,3 +732,24 @@ Not verified: a second review by others (it could not be run), the insisting Win
 Copies in Downloads
 - Winhance_Rust_Fase27.10.exe, SHA-256 6E3A1960AC3F2310DC48FB3521126940B734F61F94975B4716795F5801D591BB
 - Instalar_Winhance_Rust_Fase27.10.exe, SHA-256 7E6F13D8986B2026F85AD687F342912C9F25DE8D7A3210C20B2F2D40558186C5
+
+### Rust stage 27.11 · The power mode of Windows, a window that does not wait, undo · 29 December 2026
+
+The person chose these six points.
+
+- **The power mode of Windows lies over the Balanced plan.** With "Melhor desempenho" on the charger, Windows used 100% for the minimum processor state and 0% for the energy preference, while the plan held 0% and 45%. The earlier checks only looked at what the plan holds. The page Planos now shows the mode and lets the person change it. It names the values that Windows replaces, but only those that Windows itself reports as in use and that are the values of the mode. "Usar os valores do plano" sets the mode to Equilibrado for the present source. Windows then writes its own 5% in the plan, and the app puts the saved values back. Checked live: 0% and 45% in use afterwards. In the other two plans the mode replaced nothing.
+- **Ativar no longer holds the window.** The change and the reading after it run on another thread. Longest wait for an answer, screen at the same rate: 0.6 to 0.7 seconds with 27.10, at most 0.016 now. While the screen changes between 60 and 144 Hz all of Windows stands still for about 1.7 seconds, its taskbar too. Another plan chosen meanwhile follows, a typed value is saved afterwards, and closing the window waits for the change.
+- **Anular** in the message puts back every option that a click changed, also the 17 of the visual effects and the 16 of the advertising group. It is not offered when an earlier state is not known. A state with less protection asks first.
+- **The menu of the icon** takes a plan while another change runs. The plan of the menu is the last word, and later presses of the key count from there.
+- **Texts:** "Mostrar pasta pessoal" is the page Base. The three scheduled tasks say what Windows says about them. 17 choices that did not fit in their lists are shorter, and a test keeps it so.
+- **Energia** has six groups instead of thirteen, with the buttons and the Start menu together.
+
+Found while testing and fixed: the window still took a whole change of plan back when Windows insisted on 5% (27.10 had only corrected the key and the menu). A click that the end of a change interrupted was lost when the page moved under it (0 of 3 before, 3 of 3 now).
+
+Checked: 204 Rust test runs passed (9, 55 and 140), isolated installer 14 of 14, the pages Planos and Energia at 100, 125, 150 and 175% without a control out of place. Live, with the consent of the person: menu during a change 7 of 7 in each of four runs, all 74 values right after each change, "ativo" right 16 of 16 times, exit code 0 in three situations. A second plan chosen with a click of normal length was reached 10 of 10 times. In 2 more the press fell into the standstill of a change of rate, where Windows itself cancels it. Mode, plan and preferences were put back as they were.
+
+Not verified: battery power, Anular with real options (the test uses its own part of the registry), a change of an administrator option and its way back, high contrast, a real mouse. Stage 27.11 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.11.exe, SHA-256 9FBB6B0BD12C5599EF523BFA2C2D8BA4F2280F519F549A6D60E09470CB2DAF45
+- Instalar_Winhance_Rust_Fase27.11.exe, SHA-256 9ECCE278C862FA9FBEA4FF93C61CC86ECCE169FA08DC8F8821ADBB2C2B139C9A

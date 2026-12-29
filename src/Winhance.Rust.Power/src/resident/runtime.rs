@@ -181,6 +181,8 @@ struct Resident {
     keys_attempts: u8,
     /// Count deliberate presses until the in-flight selection has finished.
     pending_steps: usize,
+    /// A plan picked in the menu while another change was running.
+    pending_plan: Option<String>,
     /// The plan the key presses are heading to, until Windows settles it.
     key_goal: Option<String>,
     /// The message already says that the plan of the last press is active.
@@ -240,6 +242,7 @@ fn power_source() -> (Option<bool>, Option<u8>) {
 
 const PLAN_ACTIVE: &str = "Plano de energia ativo";
 const KEY_SELECTION: &str = "escolhido com uma tecla";
+const MENU_SELECTION: &str = "escolhido no ícone";
 
 /// The plan key goes through plans on the way to another. A different screen
 /// frequency turns the screen black for a moment, so it waits until the person
@@ -443,7 +446,7 @@ impl Resident {
     fn plan_key(&mut self) {
         self.screen_hold.start(Instant::now());
         self.key_said = false;
-        if self.key_goal.is_none() {
+        if self.key_goal.is_none() || self.key_list.is_empty() {
             let plans = self.key_plans().into_iter();
             self.key_list = plans
                 .map(|p| (symbol(&p.guid), p))
@@ -464,7 +467,7 @@ impl Resident {
     /// Windows has changed the plan. Checking every value takes longer, so the
     /// message does not wait for it. A failed check replaces it.
     fn confirm_key(&mut self) {
-        if self.key_said || self.pending_steps > 0 {
+        if self.key_said || self.waiting() {
             return;
         }
         let goal = self.key_goal.as_deref();
@@ -496,6 +499,27 @@ impl Resident {
         };
         self.flyout
             .say(symbol, &history::plan_name(plan), state, false);
+    }
+
+    /// True when the running change of plan is not the last one.
+    fn waiting(&self) -> bool {
+        self.pending_steps > 0 || self.pending_plan.is_some()
+    }
+
+    /// A plan of the icon menu. It is final, so it replaces what still waits.
+    fn pick_plan(&mut self, guid: String) {
+        if !self.busy {
+            return self.start_operation(Work::Select(guid, MENU_SELECTION));
+        }
+        let plan = guid.parse().map_or(guid.clone(), history::plan_name);
+        let text = "A mudar o plano de energia…";
+        self.flyout.say(symbol(&guid), &plan, text, true);
+        self.key_goal = Some(guid.clone());
+        self.key_said = true;
+        self.pending_steps = 0;
+        self.pending_plan = Some(guid);
+        // A change that is running does not have to finish its plan.
+        power::MOVE_ON.store(true, Relaxed);
     }
 
     /// Goes through the plans of the icon menu.
@@ -1009,7 +1033,7 @@ impl Resident {
                         // A plan picked in the menu is final. A key may go on.
                         if cause == KEY_SELECTION {
                             self.screen_hold.start(Instant::now());
-                        } else if self.pending_steps == 0 {
+                        } else if !self.waiting() {
                             self.screen_hold = ScreenHold::default();
                         }
                         let current = Self::current();
@@ -1020,13 +1044,14 @@ impl Resident {
                         } else if current.as_deref() == Some(&plan) {
                             self.schedule_cpu(current.clone(), false, 6000);
                         }
-                        if cause == KEY_SELECTION && self.pending_steps == 0 {
+                        // The message is also open for a plan that waited in the menu.
+                        if self.key_goal.is_some() && !self.waiting() {
                             self.settle_key(result.is_err());
                         }
                         self.cycle.observe(current);
                         // Waiting presses go on to another plan. The screen follows
                         // the last one only: each adjustment can take seconds.
-                        if self.pending_steps == 0 {
+                        if !self.waiting() {
                             self.refresh();
                         }
                     }
@@ -1044,6 +1069,17 @@ impl Resident {
                             // can start a new cycle without a periodic timer.
                             self.tray.notify("Winhance · Frequência do ecrã", error);
                         }
+                    }
+                }
+                if !self.busy
+                    && self.exit_action.is_none()
+                    && let Some(plan) = self.pending_plan.take()
+                {
+                    // Also when Windows is on it already: it may only have been passed.
+                    self.key_said = false;
+                    self.start_operation(Work::Select(plan, MENU_SELECTION));
+                    if self.pending_steps > 0 {
+                        power::MOVE_ON.store(true, Relaxed);
                     }
                 }
                 if !self.busy && self.exit_action.is_none() && self.pending_steps > 0 {
@@ -1078,15 +1114,13 @@ impl Resident {
                     (_, None) => tray::Automation::Running,
                     _ => tray::Automation::Paused,
                 };
-                match self.tray.show_menu(&plans, pt, self.busy, automation) {
+                match self.tray.show_menu(&plans, pt, automation) {
                     tray::Selection::PauseHour => self.pause(Some(PAUSE)),
                     tray::Selection::Pause => self.pause(None),
                     tray::Selection::Resume => self.unpause(),
                     tray::Selection::Open => self.exit_action = Some(ExitAction::Open),
                     tray::Selection::Close => self.exit_action = Some(ExitAction::Close),
-                    tray::Selection::Plan(guid) => {
-                        self.start_operation(Work::Select(guid, "escolhido no ícone"))
-                    }
+                    tray::Selection::Plan(guid) => self.pick_plan(guid),
                     tray::Selection::None => {}
                 }
             }
@@ -1186,6 +1220,7 @@ pub(crate) fn run(native: bool) -> io::Result<()> {
         keys: keys::Keys::new(hwnd),
         keys_attempts: 0,
         pending_steps: 0,
+        pending_plan: None,
         key_goal: None,
         key_said: false,
         key_list: Vec::new(),
@@ -1313,6 +1348,7 @@ mod tests {
             keys: keys::Keys::new(0),
             keys_attempts: 0,
             pending_steps: 0,
+            pending_plan: None,
             key_goal: None,
             key_said: false,
             key_list: Vec::new(),

@@ -30,6 +30,7 @@ use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
 use windows_sys::core::GUID;
 mod actions;
 mod catalog;
+mod mode;
 mod model;
 mod options;
 mod pages;
@@ -89,6 +90,10 @@ struct App {
     search: String,
     data: Snapshot,
     notice: Option<(Tone, String)>,
+    /// The states before the change that the message tells about.
+    undo: Vec<(&'static str, usize)>,
+    /// What Windows is doing for this window on another thread.
+    job: Option<String>,
     /// Chosen part of the Privacy, Customize and Apps pages.
     tab: usize,
     filter: pages::Filter,
@@ -386,15 +391,26 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
         if app.notice.is_some() {
             let close = Control::icon("\u{E711}", Tone::Plain, "Fechar aviso", Cmd::CloseNotice);
             list.push((close, Rect::new(width - 50, height - 49, 32, 32)));
+            if !app.undo.is_empty() {
+                let undo = undo_button();
+                let area = Rect::new(width - 56 - undo.width, height - 49, undo.width, 32);
+                list.push((undo, area));
+            }
         }
     });
     for (control, _) in &mut list {
         control.back = match with(|app| app.notice.as_ref().map(|n| n.0)) {
-            Some(tone) if control.cmd == Cmd::CloseNotice => ui::Back::Notice(tone),
+            Some(tone) if matches!(control.cmd, Cmd::CloseNotice | Cmd::Undo) => {
+                ui::Back::Notice(tone)
+            }
             _ => ui::Back::Window,
         };
     }
     list
+}
+
+fn undo_button() -> Control {
+    Control::button("Anular", "\u{E7A7}", Cmd::Undo).named("Anular a última mudança")
 }
 
 /// Places everything again after a change of page, size or data.
@@ -512,7 +528,12 @@ fn paint(h: HWND) {
                         _ => "\u{E783}",
                     };
                     c.icon(glyph, Rect::new(surface.x + 12, top, 24, 42), 16, ink);
-                    let room = Rect::new(surface.x + 46, top, surface.w - 100, 42);
+                    let undo = if app.undo.is_empty() {
+                        0
+                    } else {
+                        undo_button().width + 10
+                    };
+                    let room = Rect::new(surface.x + 46, top, surface.w - 100 - undo, 42);
                     if theme::measure(message, 14, false, 4000, dpi).0 <= room.w {
                         c.text(message, room, 14, p.ink, false, line);
                     } else {
@@ -569,6 +590,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     search: String::new(),
                     data,
                     notice: None,
+                    undo: Vec::new(),
+                    job: None,
                     tab: test_option("--tab").unwrap_or(0) as usize,
                     filter: pages::Filter::All,
                     groups: 0,
@@ -592,6 +615,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     &BATTERY_LEVEL,
                     DEVICE_NOTIFY_WINDOW_HANDLE,
                 );
+                mode::watch(h);
                 0
             }
             WM_APP..=0xBFFF if msg == WM_APP + 20 => {
@@ -614,7 +638,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 }
                 0
             }
+            WM_TIMER if wp == actions::PRESSED_TIMER => {
+                KillTimer(h, wp);
+                actions::drain(h);
+                0
+            }
+            _ if msg == WM_APP + 22 => {
+                actions::post(Cmd::JobDone, null_mut());
+                0
+            }
             WM_POWERBROADCAST => {
+                if wp == PBT_POWERSETTINGCHANGE as usize && mode::seen(lp) {
+                    actions::post(Cmd::ModeSeen, null_mut());
+                }
                 if ready() {
                     let source = model::power_source();
                     let new = with(|app| {
@@ -651,7 +687,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 SetFocus(h);
                 0
             }
-            WM_ACTIVATE if ready() => {
+            WM_ACTIVATE if ready() && with(|app| app.job.is_none()) => {
                 let current = winhance_power::active_scheme().ok();
                 if with(|app| app.data.active) != current {
                     actions::post(Cmd::Sync(true), null_mut());
@@ -671,6 +707,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 let before = actions::failures();
                 SetFocus(h);
                 actions::drain(h);
+                actions::finish(h);
                 if actions::failures() != before {
                     return 0;
                 }

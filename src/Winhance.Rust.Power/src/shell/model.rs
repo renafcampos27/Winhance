@@ -2,7 +2,7 @@
 use crate::automation::Config;
 use crate::editor::Setting;
 use crate::runtime::flyout::Symbol;
-use crate::{catalog, options, power, preferences::Preferences, system, tweaks};
+use crate::{catalog, mode, options, power, preferences::Preferences, system, tweaks};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use winhance_power::{Guid, active_scheme, display, visit_plans};
@@ -20,6 +20,8 @@ pub struct Plan {
     pub has_profile: bool,
     pub rates: Vec<(String, u32)>,
     pub symbol: Symbol,
+    /// Values that the power mode of Windows can replace.
+    pub under_mode: Vec<Setting>,
 }
 #[derive(Clone)]
 pub struct Screen {
@@ -41,6 +43,8 @@ pub struct Snapshot {
     pub tweaks: tweaks::States,
     pub screens: Vec<Screen>,
     pub battery: bool,
+    /// The power mode of Windows, where there is one.
+    pub mode: Option<mode::Mode>,
     pub source: String,
     pub prefs: Preferences,
     pub rules: Result<Config, String>,
@@ -89,6 +93,7 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
         has_profile: !saved.is_empty(),
         rates: options::saved_rates(prefs, id),
         symbol: Symbol::of_plan(power::personality(id)),
+        under_mode: vec![],
     };
     for entry in catalog::per_plan().filter(|entry| entry.processor()) {
         let Some(setting) = power::read_setting(id, entry, battery) else {
@@ -101,6 +106,9 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
         }
         if let Some(values) = difference(&setting, &saved) {
             plan.drift.push(format!("{}: {values}", setting.title));
+        }
+        if mode::watched(setting.id) {
+            plan.under_mode.push(setting);
         }
     }
     plan
@@ -135,6 +143,30 @@ fn read_screens() -> Vec<Screen> {
             hertz: screen.mode.dmDisplayFrequency,
         })
         .collect()
+}
+
+/// True with the charger, false on battery.
+pub fn charger() -> Option<bool> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return None;
+    }
+    match status.ACLineStatus {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
+}
+pub fn read_mode() -> Option<mode::Mode> {
+    mode::read(charger(), power::battery_present())
+}
+/// Whether Windows has other processor values than those saved for the plan.
+pub fn drifted(plan: Guid) -> bool {
+    let prefs = options::read_prefs();
+    let battery = power::battery_present();
+    !read_plan(plan, String::new(), &prefs, battery)
+        .drift
+        .is_empty()
 }
 
 pub fn power_source() -> String {
@@ -200,6 +232,7 @@ impl Snapshot {
                 .unwrap_or_default(),
             screens: Vec::new(),
             battery,
+            mode: mode::read(charger(), battery),
             source: power_source(),
             system: system::read(),
             tweaks: Default::default(),

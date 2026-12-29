@@ -31,6 +31,7 @@ Arranque Rápido|Modo de Espera Moderno|Reprodução Automática
 Histórico de Atividades|Copilot|Recall|Click to Do|Cortana|Bing|Edge|Office|Xbox|OneDrive|Teams|Outlook|Paint
 Fotografias|Widgets|Bluetooth|Wi-Fi|BitLocker|SmartScreen|PowerShell|Defender|Microsoft|Windows|Intel|AMD|NVIDIA
 Razer Synapse|WhatsApp|Zoom|Chromium|Firefox|Google|Chrome|JavaScript|Superfetch|SysMain|Spooler|Store
+Mostrar Base
 """
 FOLDERS = "Ambiente de Trabalho|Documentos|Transferências|Música|Imagens|Vídeos"
 NAMES = sorted({n for line in NAMES.strip().splitlines() for n in line.split("|")}, key=len, reverse=True)
@@ -57,6 +58,37 @@ DETAILS = {
     "privacy-copilot-unavailable": "Permite que o Copilot esteja disponível no Windows",
     "privacy-deny-generative-ai-access": "Permite o acesso a funcionalidades de IA generativa",
     "privacy-deny-copilot-microphone": "Permite que o Copilot use o microfone",
+    # What Windows itself says about these three tasks and this folder.
+    "gaming-task-mare-backup": "Recolhe dados das aplicações para a cópia de segurança de aplicações e envia dados de compatibilidade à Microsoft",
+    "gaming-task-startup-app": "Analisa o que abre com o Windows e avisa quando há demasiadas aplicações no arranque",
+    "gaming-task-autochk-proxy": "Envia à Microsoft dados da verificação automática do disco, só para quem aderiu ao programa de melhoramento. Não verifica o disco",
+    "explorer-customization-home-folder": "Mostra a página Base, com os ficheiros recentes e os favoritos, no painel de navegação",
+}
+TITLES = {
+    "gaming-task-mare-backup": "Tarefa de recolha de dados das aplicações (MareBackup)",
+    "gaming-task-startup-app": "Tarefa de aviso das aplicações de arranque",
+    "gaming-task-autochk-proxy": "Tarefa de envio de dados da verificação do disco",
+    "explorer-customization-home-folder": "Mostrar Base",
+}
+# Shorter choices, because the longer ones did not fit in their lists.
+CHOICES = {
+    ("power-wake-timers", 2): "Só os temporizadores importantes",
+    ("multimedia-video-playback-quality-bias", 0): "Dar prioridade à poupança",
+    ("multimedia-video-playback-quality-bias", 1): "Dar prioridade ao desempenho",
+    ("security-uac-level", "Notificar quando as aplicações tentarem fazer alterações"): "Só quando uma aplicação altera o PC",
+    ("security-uac-level", "Notificar quando as aplicações tentarem fazer alterações (sem escurecer)"): "Só aplicações, sem escurecer o ecrã",
+    ("visual-effects-mode", "Deixar o Windows escolher o que é melhor para o meu computador"): "Deixar o Windows escolher",
+    ("updates-policy-mode", "Apenas atualizações de segurança (recomendado)"): "Só segurança (recomendado)",
+    ("updates-policy-mode", "Pausado por um longo período (retomar nas Definições)"): "Pausado (retomar nas Definições)",
+    ("updates-policy-mode", "Desativado (NÃO recomendado, risco de segurança)"): "Desativado (risco de segurança)",
+    ("sound-communication-ducking", "Reduzir o volume dos outros sons em 80%"): "Baixar os outros sons em 80%",
+    ("sound-communication-ducking", "Reduzir o volume dos outros sons em 50%"): "Baixar os outros sons em 50%",
+    ("explorer-customization-click-items", "Duplo clique para abrir um item (clique único para selecionar)"): "Duplo clique para abrir",
+    ("explorer-customization-click-items", "Clique único para abrir (sublinhar títulos de ícones consistentes com o navegador)"): "Um clique, títulos sublinhados",
+    ("explorer-customization-click-items", "Clique único para abrir (sublinhar títulos de ícones apenas ao apontar)"): "Um clique, sublinhar ao apontar",
+    ("explorer-customization-typing-behavior", "Digitar automaticamente na caixa de pesquisa"): "Escrever na caixa de pesquisa",
+    ("taskbar-multi-display-apps", "Barra de tarefas principal e barra de tarefas onde a janela está aberta"): "Na principal e onde a janela está",
+    ("taskbar-multi-display-apps", "Barra de tarefas onde a janela está aberta"): "Só onde a janela está aberta",
 }
 # Less protection is a choice of the person, never advice.
 NOT_ADVISED = ("security-uac-level", "security-smart-app-control", "privacy-lock-screen")
@@ -136,13 +168,16 @@ def polish(check=False):
         row["detail"] = fix(row["detail"], False)
         if row["id"] in DETAILS:
             row["detail"] = set_to(row["detail"], DETAILS[row["id"]])
+        if row["id"] in TITLES:
+            row["title"] = set_to(row["title"], TITLES[row["id"]])
         if row["id"] in NOT_ADVISED:
             row["recommended"] = set_to(row["recommended"], None)
         for index, state in enumerate(row.get("states", [])):
             if (row["id"], index) in WARNINGS:
                 state["warn"] = set_to(state.get("warn"), WARNINGS[row["id"], index])
             if "name" in state:
-                state["name"] = fix(state["name"], True)
+                name = fix(state["name"], True)
+                state["name"] = set_to(name, CHOICES.get((row["id"], name), name))
             if "warn" in state:
                 state["warn"] = fix(state["warn"], False)
     catalog = load("catalog.json")
@@ -150,6 +185,7 @@ def polish(check=False):
         row["title"], row["group"] = fix(row["title"], True), fix(row["group"], True)
         row["detail"] = fix(row["detail"], False)
         row["options"] = [[value, fix(name, True)] for value, name in row["options"]]
+        row["options"] = [[value, set_to(name, CHOICES.get((row["id"], value), name))] for value, name in row["options"]]
         if row["id"] in ADVICE:
             row["recommended"] = set_to(row["recommended"], ADVICE[row["id"]])
     apps = load("apps.json")

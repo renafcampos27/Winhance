@@ -1,6 +1,7 @@
 //! What each control does. Windows is only changed through the power, display,
 //! plans, rules and options modules, which verify and save.
 use super::*;
+use crate::mode;
 use crate::model::{Screen, Snapshot};
 use crate::pages::{self, FILTERS, Page};
 use crate::rules::Change;
@@ -11,7 +12,8 @@ use crate::ui::{Choice, choice};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 use winhance_power::Guid;
 
@@ -26,6 +28,15 @@ pub enum Cmd {
     /// Another process changed something. The flag also reads the screens again.
     Sync(bool),
     CloseNotice,
+    /// Puts back what the last change of an option changed.
+    Undo,
+    /// The work on the other thread ended.
+    JobDone,
+    PickMode,
+    /// The power mode of Windows, by its place in the list.
+    Mode(usize),
+    /// Windows reports other processor values in use.
+    ModeSeen,
     Activate(Guid),
     Edit(Guid),
     Manage(Guid),
@@ -103,6 +114,8 @@ impl Cmd {
                 | Self::Refresh
                 | Self::Sync(_)
                 | Self::CloseNotice
+                | Self::JobDone
+                | Self::ModeSeen
                 | Self::Edit(_)
                 | Self::Invalid(_)
         )
@@ -110,10 +123,42 @@ impl Cmd {
 }
 
 impl Cmd {
+    /// Writes plans or preferences, which wait for each other.
+    fn needs_power(&self) -> bool {
+        matches!(
+            self,
+            Self::Activate(_)
+                | Self::Mode(_)
+                | Self::PickMode
+                | Self::Manage(_)
+                | Self::Repair(_)
+                | Self::New
+                | Self::Preference(_)
+                | Self::Value(..)
+                | Self::Set(..)
+                | Self::Choose(..)
+                | Self::Suggested(..)
+                | Self::Rate(..)
+                | Self::Rule(_)
+                | Self::RulePlan(_)
+                | Self::RuleLevel
+                | Self::RuleApp(_)
+                | Self::Key(_)
+                | Self::KeysToggle
+                | Self::KeysAll(_)
+                | Self::AddOpen
+                | Self::AddFile
+                | Self::Theme
+                | Self::Slot(_)
+                | Self::Import
+                | Self::Recover
+        )
+    }
     fn only_opens_a_menu(&self) -> bool {
         matches!(
             self,
             Self::PickPlan
+                | Self::PickMode
                 | Self::Choose(..)
                 | Self::PickTweak(_)
                 | Self::PickFilter
@@ -134,12 +179,124 @@ enum Outcome {
     /// Windows or the preferences changed.
     Done(String),
     DoneWithScreens(String),
+    /// Off-screen checks see another plan as the active one.
+    Simulated(Guid),
+    /// An option changed, and this is the way back.
+    Changed(String, Vec<(&'static str, usize)>),
 }
+/// The result, and everything read again after it.
+type Work = std::thread::JoinHandle<(Result<Outcome, String>, Snapshot)>;
+/// The work is over and the reading began. What changes from here on may be missed.
+static READING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<(Cmd, usize)>> = const { RefCell::new(VecDeque::new()) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static FAILURES: Cell<u32> = const { Cell::new(0) };
+    static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
+    /// Choices made while Windows is still busy with the one before.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
+    static HELD: RefCell<Vec<Cmd>> = const { RefCell::new(Vec::new()) };
+}
+/// Changing a plan or the mode takes Windows seconds. The window goes on meanwhile.
+fn start(
+    main: HWND,
+    text: String,
+    work: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
+) -> Result<Outcome, String> {
+    let window = main as usize;
+    let editing = edited_apart();
+    READING.store(false, Relaxed);
+    let thread = std::thread::Builder::new()
+        .spawn(move || {
+            let result = work();
+            READING.store(true, Relaxed);
+            // Windows can still be slow now, so this is not left to the window either.
+            let mut data = Snapshot::capture(editing, None);
+            if let Ok(Outcome::Simulated(plan)) = result {
+                data.active = Some(plan);
+                data.editing = editing.or(data.active);
+            }
+            unsafe { PostMessageW(window as HWND, WM_APP + 22, 0, 0) };
+            (result, data)
+        })
+        .map_err(|e| e.to_string())?;
+    WORK.set(Some(thread));
+    with(|app| app.job = Some(text.clone()));
+    notice(Tone::Accent, text);
+    Ok(Outcome::Redraw)
+}
+/// True when the command has to wait for the work that is running.
+fn hold(cmd: &Cmd) -> bool {
+    // Windows answers no question about plans while it changes one, and the window
+    // would stand still with it. Everything is read again when the work ends.
+    if matches!(cmd, Cmd::Sync(_) | Cmd::ModeSeen) && with(|app| app.job.is_some()) {
+        if READING.load(Relaxed) {
+            MISSED.set(true);
+        }
+        return true;
+    }
+    let Some(text) = with(|app| app.job.clone()).filter(|_| cmd.needs_power()) else {
+        return false;
+    };
+    let next = match cmd {
+        // Only the last plan counts. A typed value is never lost.
+        Cmd::Activate(plan) => {
+            HELD.with_borrow_mut(|held| {
+                held.retain(|cmd| !matches!(cmd, Cmd::Activate(_)));
+                held.push(cmd.clone());
+            });
+            format!("{text} Segue-se {}.", name_of(*plan))
+        }
+        Cmd::Set(..) => {
+            HELD.with_borrow_mut(|held| held.push(cmd.clone()));
+            format!("{text} O valor é guardado a seguir.")
+        }
+        _ => format!("{text} Espere um momento."),
+    };
+    notice(Tone::Accent, next);
+    true
+}
+/// Takes the result of the work and lets the waiting choices follow.
+fn job_done() -> Result<Outcome, String> {
+    let Some(work) = WORK.take() else {
+        return Ok(Outcome::Nothing);
+    };
+    let result = work.join();
+    let other = edited_apart();
+    with(|app| app.job = None);
+    let result = match result {
+        Ok((result, data)) => {
+            with(|app| (app.data, app.read) = (data, Instant::now()));
+            // Another plan was opened for editing in the meantime.
+            if edited_apart() != other {
+                with(|app| app.data.editing = other);
+                capture(false);
+            }
+            result
+        }
+        Err(_) => {
+            capture(true);
+            Err("A mudança parou a meio. Confirme o plano ativo.".into())
+        }
+    };
+    if MISSED.take() {
+        post(Cmd::Sync(true), null_mut());
+    }
+    for cmd in HELD.take() {
+        post(cmd, null_mut());
+    }
+    result
+}
+/// Before the window closes: nothing that was started or typed is left behind.
+pub fn finish(main: HWND) {
+    while with(|app| app.job.is_some()) {
+        post(Cmd::JobDone, null_mut());
+        drain(main);
+        if BUSY.get() {
+            return;
+        }
+    }
 }
 /// How many commands failed since the window opened.
 pub fn failures() -> u32 {
@@ -155,12 +312,31 @@ pub fn post(cmd: Cmd, anchor: HWND) {
     QUEUE.with_borrow_mut(|q| q.push_back(next));
     unsafe { PostMessageW(main_window(), WM_APP + 20, 0, 0) };
 }
+/// Looks again whether the mouse button was released.
+pub const PRESSED_TIMER: usize = 1;
 /// Menus and dialogs run their own message loop, so nested calls only queue.
 pub fn drain(main: HWND) {
     if BUSY.replace(true) {
         return;
     }
     while let Some((cmd, anchor)) = QUEUE.with_borrow_mut(VecDeque::pop_front) {
+        let from_outside = matches!(
+            cmd,
+            Cmd::Sync(_) | Cmd::ModeSeen | Cmd::JobDone | Cmd::AppNews
+        );
+        // Building the page again between press and release would lose the click.
+        if from_outside && unsafe { IsChild(main, GetCapture()) } != 0 {
+            QUEUE.with_borrow_mut(|q| q.push_front((cmd, anchor)));
+            unsafe { SetTimer(main, PRESSED_TIMER, 30, None) };
+            break;
+        }
+        let news = matches!(cmd, Cmd::Sync(_) | Cmd::ModeSeen);
+        if hold(&cmd) {
+            if !news {
+                refresh_window(main, true);
+            }
+            continue;
+        }
         let menus = test_option("--menus").is_some() && cmd.only_opens_a_menu();
         if offscreen() && !cmd.harmless() && !menus {
             if test_option("--simulate").is_some() {
@@ -176,8 +352,39 @@ pub fn drain(main: HWND) {
 /// Off-screen checks see the window after a change without changing Windows.
 fn simulate(main: HWND, cmd: &Cmd) {
     if let Cmd::Tweak(id, state) = cmd {
-        with(|app| app.data.tweaks.pretend(id, *state));
+        let undo = with(|app| {
+            let plan = app.data.tweaks.plan(id, *state);
+            let undo = tweaks::way_back(&app.data.tweaks, &plan);
+            for (tweak, state) in plan {
+                app.data.tweaks.pretend(&tweak.id, state);
+            }
+            undo
+        });
         notice(Tone::Good, format!("Simulado: {id} = {state}"));
+        with(|app| app.undo = undo);
+        refresh_window(main, true);
+    }
+    if *cmd == Cmd::Undo {
+        with(|app| {
+            for (id, state) in std::mem::take(&mut app.undo) {
+                app.data.tweaks.pretend(id, state);
+            }
+        });
+        notice(Tone::Good, "Simulado: anulado".into());
+        refresh_window(main, true);
+    }
+    if let Cmd::Mode(index) = cmd {
+        with(|app| app.data.mode.as_mut().map(|mode| mode.pretend(*index)));
+        notice(Tone::Good, "Simulado".into());
+        refresh_window(main, true);
+    }
+    if let Cmd::Activate(plan) = cmd {
+        let name = name_of(*plan);
+        let plan = *plan;
+        let _ = start(main, format!("A mudar para {name}…"), move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            Ok(Outcome::Simulated(plan))
+        });
         refresh_window(main, true);
     }
     if matches!(cmd, Cmd::KeysAll(_) | Cmd::KeysToggle) {
@@ -201,13 +408,14 @@ pub fn preferences_path() -> Result<PathBuf, String> {
         .join("Winhance/Config/UserPreferences.json"))
 }
 
+/// The plan being edited when it is not the active one.
+fn edited_apart() -> Option<Guid> {
+    with(|app| app.data.editing.filter(|id| Some(*id) != app.data.active))
+}
 /// Reads everything again. The edited plan follows the active one.
 pub fn capture(fresh_screens: bool) {
-    let (editing, screens) = with(|app| {
-        let editing = app.data.editing.filter(|id| Some(*id) != app.data.active);
-        let screens = (!fresh_screens).then(|| std::mem::take(&mut app.data.screens));
-        (editing, screens)
-    });
+    let editing = edited_apart();
+    let screens = with(|app| (!fresh_screens).then(|| std::mem::take(&mut app.data.screens)));
     let data = Snapshot::capture(editing, screens);
     with(|app| (app.data, app.read) = (data, Instant::now()));
 }
@@ -217,28 +425,54 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
     let keep = !matches!(cmd, Cmd::Go(_) | Cmd::Edit(_) | Cmd::Search | Cmd::Tab(_));
     let quiet = matches!(
         cmd,
-        Cmd::Sync(_) | Cmd::Search | Cmd::AppNews | Cmd::Tab(_) | Cmd::KeySeen
+        Cmd::Sync(_)
+            | Cmd::Search
+            | Cmd::AppNews
+            | Cmd::Tab(_)
+            | Cmd::KeySeen
+            | Cmd::ModeSeen
+            | Cmd::Undo
     );
     let sync = matches!(cmd, Cmd::Sync(_));
     let active = with(|app| app.data.active);
     // The note about running work stays until the work ends.
-    if !quiet && with(|app| app.apps.work.is_none()) {
-        with(|app| app.notice = None);
+    let ends = cmd == Cmd::JobDone;
+    if !quiet {
+        with(|app| {
+            app.undo.clear();
+            if app.apps.work.is_none() && (app.job.is_none() || ends) {
+                app.notice = None;
+            }
+        });
     }
     let focus = unsafe { GetFocus() };
+    // The work on the other thread brings what it read.
+    let read = |screens| {
+        if !ends {
+            capture(screens);
+        }
+    };
     match execute(main, cmd, anchor) {
         Ok(Outcome::Nothing | Outcome::Redraw) => {}
         Ok(Outcome::Done(text)) => {
-            capture(false);
+            read(false);
             notice(Tone::Good, text);
         }
         Ok(Outcome::DoneWithScreens(text)) => {
-            capture(true);
+            read(true);
             notice(Tone::Good, text);
+        }
+        Ok(Outcome::Simulated(plan)) => {
+            notice(Tone::Good, format!("Simulado: {}", name_of(plan)));
+        }
+        Ok(Outcome::Changed(text, undo)) => {
+            read(false);
+            notice(Tone::Good, text);
+            with(|app| app.undo = undo);
         }
         Err(error) => {
             FAILURES.set(FAILURES.get() + 1);
-            capture(false);
+            read(false);
             notice(Tone::Bad, error);
         }
     }
@@ -248,6 +482,7 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             let old = app.data.active != active && app.apps.work.is_none();
             if old && app.notice.as_ref().is_some_and(|n| n.0 == Tone::Good) {
                 app.notice = None;
+                app.undo.clear();
             }
         });
     }
@@ -262,7 +497,10 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
 }
 fn notice(tone: Tone, text: String) {
     if !text.is_empty() {
-        with(|app| app.notice = Some((tone, text)));
+        with(|app| {
+            app.notice = Some((tone, text));
+            app.undo.clear();
+        });
     }
 }
 
@@ -334,20 +572,95 @@ fn saved_text(plan: Guid, title: &str) -> String {
 fn activate(plan: Guid, force: bool) -> Result<Outcome, String> {
     let before = required_active()?;
     let path = preferences_path()?;
-    let remembered = power::activate_plan(&path, before, plan, force)?;
-    // The tray applies the screen rate. Without it, this window does.
-    if plan != before && unsafe { FindWindowW(w!("WinhanceRustResidentV1"), null()) }.is_null() {
-        display::apply_saved(&path, &plan.to_string())
-            .map_err(|e| format!("O plano está ativo, mas o ecrã não mudou. {e}"))?;
+    let keep = keeps_values(plan);
+    let name = name_of(plan);
+    start(
+        main_window(),
+        format!("A mudar para {name}…"),
+        move || {
+            let remembered = power::activate_plan(&path, before, plan, force)?;
+            // The tray applies the screen rate. Without it, this window does.
+            if plan != before
+                && unsafe { FindWindowW(w!("WinhanceRustResidentV1"), null()) }.is_null()
+            {
+                display::apply_saved(&path, &plan.to_string())
+                    .map_err(|e| format!("O plano está ativo, mas o ecrã não mudou. {e}"))?;
+            }
+            // Windows can insist on its own processor values. The chosen plan stays then,
+            // and the values follow. Without a profile there is nothing to put back.
+            if keep {
+                settle(plan, &path, 1).map_err(|error| {
+                format!("{name} está ativo, mas o Windows não aceitou os valores guardados do processador. {error}")
+            })?;
+            }
+            let mut text = format!("{name} está ativo.");
+            if force {
+                text += " Os valores guardados foram confirmados.";
+            }
+            if !remembered {
+                text += " Não faz parte dos atalhos, por isso não é reposto ao iniciar sessão.";
+            }
+            Ok(Outcome::DoneWithScreens(text))
+        },
+    )
+}
+
+/// The plan has saved values and the person wants them kept.
+fn keeps_values(plan: Guid) -> bool {
+    with(|app| {
+        let saved = app.data.plan(plan).is_some_and(|plan| plan.has_profile);
+        saved && app.data.prefs.enabled("ReapplySavedPowerValues")
+    })
+}
+/// The mode of Windows lies over the plan. Going to Balanced makes Windows write
+/// its own minimum in the plan, so the saved values follow.
+fn change_mode(main: HWND, index: usize) -> Result<Outcome, String> {
+    let plan = required_active()?;
+    let path = preferences_path()?;
+    let keep = keeps_values(plan);
+    let old = with(|app| app.data.mode.as_ref().map(|mode| mode.name()));
+    let name = mode::CHOICES[index].0;
+    let text = format!("A mudar o modo de energia para {name}…");
+    start(main, text, move || {
+        mode::set(index)?;
+        crate::history::option(&format!(
+            "Modo de energia do Windows: {} → {name}",
+            old.unwrap_or("Outro")
+        ));
+        if keep {
+            settle(plan, &path, 2).map_err(|error| {
+                format!(
+                    "O modo mudou, mas o Windows não aceitou os valores guardados do plano. {error}"
+                )
+            })?;
+        }
+        Ok(Outcome::Done(format!("Modo de energia: {name}.")))
+    })
+}
+/// Puts the saved processor values back until Windows keeps them. After a change
+/// Windows writes its own a little later, so `looks` says how often in a row they
+/// have to be right.
+fn settle(plan: Guid, path: &Path, looks: u32) -> Result<(), String> {
+    let (mut last, mut right) = (String::new(), 0);
+    for wait in [0, 300, 300, 600, 1200] {
+        let least = if looks > 1 { 300 } else { 0 };
+        std::thread::sleep(std::time::Duration::from_millis(wait.max(least)));
+        if !crate::model::drifted(plan) {
+            right += 1;
+            if right == looks {
+                return Ok(());
+            }
+            continue;
+        }
+        right = 0;
+        // The icon does the same. Whoever is first, the values are checked again.
+        last = power::repair(path, plan, plan).err().unwrap_or_default();
     }
-    let mut text = format!("{} está ativo.", name_of(plan));
-    if force {
-        text += " Os valores guardados foram confirmados.";
+    if crate::model::drifted(plan) {
+        Err(last)
+    } else {
+        Ok(())
     }
-    if !remembered {
-        text += " Não faz parte dos atalhos, por isso não é reposto ao iniciar sessão.";
-    }
-    Ok(Outcome::DoneWithScreens(text))
 }
 
 fn manage(main: HWND, anchor: HWND, plan: Guid) -> Result<Outcome, String> {
@@ -422,7 +735,43 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             }
             let change = tweaks::change(main, id, state)?;
             with(|app| app.explorer |= change.explorer);
+            return Ok(Outcome::Changed(change.text, change.undo));
+        }
+        Cmd::Undo => {
+            let back = with(|app| app.undo.clone());
+            let warning = back
+                .iter()
+                .find_map(|(id, state)| tweaks::find(id)?.warning(*state));
+            if let Some(text) = warning
+                && !options::confirm(main, &format!("{text}\n\nQuer continuar?"))
+            {
+                return Ok(Outcome::Nothing);
+            }
+            let change = tweaks::undo(main, &back)?;
+            with(|app| app.explorer |= change.explorer);
             return done(&change.text);
+        }
+        Cmd::JobDone => return job_done(),
+        Cmd::PickMode => {
+            let now = with(|app| app.data.mode.as_ref().and_then(|mode| mode.choice()));
+            let items: Vec<_> = mode::CHOICES
+                .iter()
+                .enumerate()
+                .map(|(index, (name, _))| choice(*name, now == Some(index)))
+                .collect();
+            if let Some(index) = ui::menu(main, anchor, false, &items)
+                && now != Some(index)
+            {
+                return execute(main, Cmd::Mode(index), anchor);
+            }
+        }
+        Cmd::Mode(index) => return change_mode(main, index),
+        Cmd::ModeSeen => {
+            // During a change of plan the reports come before the new plan is read.
+            if winhance_power::active_scheme().ok() == with(|app| app.data.active) {
+                let mode = crate::model::read_mode();
+                with(|app| app.data.mode = mode);
+            }
         }
         Cmd::PickTweak(id) => {
             let tweak = tweaks::find(id).ok_or("Opção desconhecida")?;

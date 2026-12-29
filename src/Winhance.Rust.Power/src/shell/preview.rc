@@ -10,9 +10,9 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Winhance - Native preview"
-            VALUE "FileVersion", "26.06.12.27.10"
+            VALUE "FileVersion", "26.06.12.27.11"
             VALUE "ProductName", "Winhance (renafcampos27) - Native preview"
-            VALUE "ProductVersion", "26.06.12.27.10"
+            VALUE "ProductVersion", "26.06.12.27.11"
             VALUE "OriginalFilename", "Winhance_Rust_Fase27.exe"
         END
     END

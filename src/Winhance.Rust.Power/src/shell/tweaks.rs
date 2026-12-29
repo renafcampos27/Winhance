@@ -800,7 +800,7 @@ impl States {
         Some(format!("Precisa de “{}” em “{state}”", other.title))
     }
     /// The option and the others that the original changes with it.
-    fn plan(&self, id: &'static str, state: usize) -> Vec<(&'static Tweak, usize)> {
+    pub fn plan(&self, id: &'static str, state: usize) -> Vec<(&'static Tweak, usize)> {
         let mut plan: Vec<(&'static Tweak, usize)> = Vec::new();
         let mut queue = VecDeque::from([(id, state)]);
         while let Some((id, state)) = queue.pop_front() {
@@ -1015,6 +1015,22 @@ pub struct Done {
     pub text: String,
     /// Folder windows and the taskbar show the change only after a restart.
     pub explorer: bool,
+    /// What the person still has to do to see the change.
+    pub wait: &'static str,
+    /// The states before, for a way back. Empty when one of them is not known.
+    pub undo: Vec<(&'static str, usize)>,
+}
+/// What puts everything back that a change is about to change.
+pub fn way_back(before: &States, plan: &[(&'static Tweak, usize)]) -> Vec<(&'static str, usize)> {
+    let changed = plan
+        .iter()
+        // Without a state of its own this one follows from its parts, which come after it.
+        .filter(|(tweak, _)| tweak.id != MASTER || before.get(MASTER).is_some())
+        .filter(|(tweak, state)| before.get(&tweak.id) != Some(*state));
+    let back: Option<Vec<_>> = changed
+        .map(|(tweak, _)| Some((&*tweak.id, before.get(&tweak.id)?)))
+        .collect();
+    back.unwrap_or_default()
 }
 pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
     let tweak = find(id).ok_or("Opção desconhecida")?;
@@ -1026,6 +1042,43 @@ pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
         return Err(format!("{reason}."));
     }
     let plan = before.plan(&tweak.id, state);
+    carry_out(window, &before, plan, "")
+}
+/// Returns to the states of `Done::undo`, exactly those and no linked ones.
+pub fn undo(window: HWND, back: &[(&'static str, usize)]) -> Result<Done, String> {
+    let plan: Option<Vec<_>> = back.iter().map(|(id, s)| Some((find(id)?, *s))).collect();
+    let plan = plan
+        .filter(|plan| !plan.is_empty())
+        .ok_or("Não há nada para anular")?;
+    let (first, state) = plan[0];
+    let what = match plan.len() {
+        1 => format!(
+            "{}: {}",
+            first.title,
+            first.state_name(Some(state)).to_lowercase()
+        ),
+        n => format!("{n} opções voltaram ao que eram"),
+    };
+    let remark = match plan.len() {
+        1 => " (anulado)".into(),
+        n => format!(" (anulado, com mais {})", n - 1),
+    };
+    let done = carry_out(window, &States::read(), plan, &remark)?;
+    Ok(Done {
+        text: format!("Anulado. {what}.{}", done.wait),
+        undo: Vec::new(),
+        ..done
+    })
+}
+/// Writes the states, the first one being the choice of the person, and checks all.
+fn carry_out(
+    window: HWND,
+    before: &States,
+    plan: Vec<(&'static Tweak, usize)>,
+    remark: &str,
+) -> Result<Done, String> {
+    let (tweak, state) = plan[0];
+    let id = &*tweak.id;
     let admin = plan
         .iter()
         .flat_map(|(tweak, state)| &tweak.states[*state].steps)
@@ -1058,7 +1111,7 @@ pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
         .collect();
     let log = |note: &str| {
         crate::history::option(&format!(
-            "{}: {} → {}{note}",
+            "{}: {} → {}{remark}{note}",
             tweak.title,
             tweak.state_name(before.get(id)),
             tweak.state_name(Some(state)),
@@ -1113,6 +1166,8 @@ pub fn change(window: HWND, id: &str, state: usize) -> Result<Done, String> {
             tweak.state_name(Some(state)).to_lowercase()
         ),
         explorer,
+        wait,
+        undo: way_back(before, &plan),
     })
 }
 
@@ -1537,6 +1592,58 @@ mod tests {
         assert!(now.blocked(inking).is_some());
         now.0.insert("privacy-improve-inking-typing", Some(1));
         assert!(now.blocked(inking).is_none(), "it can always be turned off");
+    }
+
+    /// With real writes, in a part of the registry made for this test.
+    #[test]
+    fn undo_puts_back_every_option_that_one_click_changed() {
+        for (master, states) in [(MASTER, 0..2), ("visual-effects-mode", 0..3)] {
+            for state in states {
+                for turn in 0..2 {
+                    let area = Area::new(&format!("undo-{master}-{state}-{turn}"));
+                    let hive = &area.0;
+                    let parts: Vec<_> = States::read_in(hive).plan(master, state);
+                    assert!(parts.len() > 10, "{master} {state}");
+                    // The person had a mixture of their own.
+                    let own: Vec<_> = parts[1..]
+                        .iter()
+                        .enumerate()
+                        .map(|(n, (tweak, _))| (*tweak, (n + turn) % 2))
+                        .collect();
+                    run_all(hive, &own).unwrap();
+                    let parent = find(master).unwrap();
+                    let custom = parent.states.len() - 1;
+                    run_all(hive, &[(parent, custom)]).unwrap();
+                    let before = States::read_in(hive);
+                    let plan = before.plan(master, state);
+                    let back = way_back(&before, &plan);
+                    assert!(!back.is_empty(), "{master} {state}: nothing to undo");
+                    run_all(hive, &plan).unwrap();
+                    let changed = States::read_in(hive);
+                    assert_eq!(changed.get(master), Some(state));
+                    assert!(back.iter().all(|(id, old)| changed.get(id) != Some(*old)));
+                    let pairs: Vec<_> =
+                        back.iter().map(|(id, s)| (find(id).unwrap(), *s)).collect();
+                    run_all(hive, &pairs).unwrap();
+                    let after = States::read_in(hive);
+                    for (tweak, _) in &plan {
+                        assert_eq!(after.get(&tweak.id), before.get(&tweak.id), "{}", tweak.id);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn there_is_no_way_back_to_a_state_that_is_not_known() {
+        let mut before = States::default();
+        let plan = [("security-uac-level", 1), ("privacy-lock-screen", 1)]
+            .map(|(id, state)| (find(id).unwrap(), state));
+        before.pretend("security-uac-level", 4);
+        assert!(way_back(&before, &plan).is_empty());
+        before.pretend("privacy-lock-screen", 1);
+        // What did not change is left alone.
+        assert_eq!(way_back(&before, &plan), [("security-uac-level", 4)]);
+        assert!(undo(std::ptr::null_mut(), &[]).is_err());
     }
 
     #[test]

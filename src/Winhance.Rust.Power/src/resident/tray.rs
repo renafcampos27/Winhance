@@ -245,13 +245,7 @@ impl Tray {
         }
     }
 
-    pub fn show_menu(
-        &self,
-        plans: &[Plan],
-        pt: bool,
-        busy: bool,
-        automation: Automation,
-    ) -> Selection {
+    pub fn show_menu(&self, plans: &[Plan], pt: bool, automation: Automation) -> Selection {
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return Selection::None;
@@ -284,7 +278,7 @@ impl Tray {
         }
         for (index, plan) in plans.iter().enumerate() {
             let mut flags = if plan.active { MF_CHECKED } else { 0 };
-            if busy || !plan.installed {
+            if !plan.installed {
                 flags |= MF_GRAYED;
             }
             append(menu, flags, index + 100, &plan.label);
@@ -342,7 +336,7 @@ impl Tray {
             3 => Selection::PauseHour,
             4 => Selection::Pause,
             5 => Selection::Resume,
-            100..=102 if !busy => plans
+            100..=102 => plans
                 .get((clicked - 100) as usize)
                 .filter(|p| p.installed)
                 .map_or(Selection::None, |p| Selection::Plan(p.guid.clone())),

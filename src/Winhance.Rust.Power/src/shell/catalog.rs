@@ -35,6 +35,29 @@ pub fn find(id: &str) -> Option<&'static Entry> {
     all().iter().find(|entry| entry.id == id)
 }
 
+const BUTTONS: &str = "Botões e menu Iniciar";
+const MEDIA: &str = "Multimédia e Web";
+/// The order of the parts of the Energia page. What people change most comes first.
+const ORDER: [&str; 6] = [
+    "Ecrã e disco",
+    "Suspender e hibernar",
+    BUTTONS,
+    "Bateria",
+    "Dispositivos",
+    MEDIA,
+];
+
+/// Every entry in the order of the pages. The processor keeps the original order.
+pub fn ordered() -> Vec<&'static Entry> {
+    let mut entries: Vec<_> = all().iter().collect();
+    entries.sort_by_key(|entry| {
+        let part = ORDER.iter().position(|name| *name == entry.section());
+        // The buttons of the PC come before the options of the Start menu.
+        (part, entry.id.starts_with("start-power"))
+    });
+    entries
+}
+
 impl Entry {
     pub fn processor(&self) -> bool {
         self.id.starts_with("processor-")
@@ -43,12 +66,25 @@ impl Entry {
                 "system-cooling-policy" | "power-throttling"
             )
     }
-    /// The processor page splits the original group into four readable parts.
-    pub fn section(&self) -> &str {
-        if !self.processor() {
-            return &self.group;
-        }
+    /// Both pages have a few readable parts instead of the many original groups,
+    /// most of which had a single card.
+    pub fn section(&self) -> &'static str {
         match self.id.as_str() {
+            "power-display-timeout" | "power-harddisk-timeout" | "desktop-slideshow" => {
+                "Ecrã e disco"
+            }
+            "power-button-action" | "sleep-button-action" | "lid-close-action" => BUTTONS,
+            id if id.starts_with("start-power") => BUTTONS,
+            id if id.contains("battery") => "Bateria",
+            "power-sleep-timeout"
+            | "power-wake-timers"
+            | "power-hibernation-enable"
+            | "power-hibernate-timeout"
+            | "power-hybrid-sleep"
+            | "power-fast-startup" => "Suspender e hibernar",
+            id if id.starts_with("multimedia") => MEDIA,
+            "internet-explorer-javascript-timer" => MEDIA,
+            _ if !self.processor() => "Dispositivos",
             "processor-min-state" | "processor-max-state" | "system-cooling-policy" => {
                 "Velocidade e arrefecimento"
             }
@@ -92,6 +128,35 @@ impl Entry {
             _ => "\u{E950}",
         }
     }
+}
+
+#[test]
+fn the_energy_page_has_six_parts_and_loses_no_card() {
+    let page: Vec<_> = ordered().into_iter().filter(|e| !e.processor()).collect();
+    let mut parts: Vec<(&str, usize)> = Vec::new();
+    for entry in &page {
+        match parts.last_mut() {
+            Some((name, cards)) if *name == entry.section() => *cards += 1,
+            _ => parts.push((entry.section(), 1)),
+        }
+    }
+    assert_eq!(
+        parts.iter().map(|part| part.0).collect::<Vec<_>>(),
+        ORDER,
+        "one title for each part, in this order"
+    );
+    assert_eq!(
+        parts.iter().map(|p| p.1).collect::<Vec<_>>(),
+        [3, 6, 6, 7, 9, 4]
+    );
+    let known = all().iter().filter(|entry| !entry.processor()).count();
+    assert_eq!(page.len(), known);
+    let buttons: Vec<_> = page.iter().filter(|e| e.section() == BUTTONS).collect();
+    assert!(
+        buttons[..3]
+            .iter()
+            .all(|e| !e.id.starts_with("start-power"))
+    );
 }
 
 #[test]

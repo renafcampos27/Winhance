@@ -3,6 +3,7 @@ use crate::actions::Cmd;
 use crate::automation::{Config, file_name};
 use crate::catalog::{self, Entry};
 use crate::editor::Setting;
+use crate::mode::{self, Mode};
 use crate::model::{Plan, Screen, Snapshot, difference};
 use crate::rules::Change;
 use crate::software::{self, Task, Way};
@@ -237,7 +238,7 @@ fn content(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> 
     let search = plain(search.trim());
     if page.per_plan() && !search.is_empty() {
         return settings(data, |entry| {
-            [&entry.title, &entry.detail, &entry.group]
+            [&entry.title, &entry.detail, &entry.group, entry.section()]
                 .iter()
                 .any(|text| plain(text).contains(&search))
         });
@@ -601,6 +602,9 @@ fn plans(data: &Snapshot) -> Vec<Item> {
             "O Windows não devolveu nenhum plano. Prima F5 para tentar de novo.".into(),
         ));
     }
+    if let Some(mode) = &data.mode {
+        items.extend(mode_card(mode, data));
+    }
     items.push(Item::Group("Comportamento".into()));
     items.push(switch(
         "\u{E72C}",
@@ -617,6 +621,53 @@ fn plans(data: &Snapshot) -> Vec<Item> {
         Cmd::Preference("RestorePowerPlanOnLogon"),
     ));
     items
+}
+/// The mode belongs to Windows and lies over the plan, so the page says when it
+/// takes the place of values that the person chose.
+fn mode_card(mode: &Mode, data: &Snapshot) -> [Item; 2] {
+    let plan = data.active.and_then(|id| data.plan(id));
+    let lost = plan.map(|plan| (plan, mode.replaced(&plan.under_mode)));
+    let mut controls = Vec::new();
+    let mut warning = String::new();
+    if let Some((plan, lost)) = lost.filter(|(_, lost)| !lost.is_empty()) {
+        warning = format!(
+            "Este modo está a passar por cima de {}.\n{}",
+            plan.name,
+            lost.join("\n")
+        );
+        controls.push(
+            Control::button("Usar os valores do plano", "", Cmd::Mode(mode::PLAN_VALUES))
+                .primary()
+                .named(format!(
+                    "Usar os valores de {}, com o modo de energia Equilibrado",
+                    plan.name
+                )),
+        );
+    }
+    controls.push(
+        Control::combo(
+            mode.name(),
+            list_width(&[mode.name()], FIELD, 280),
+            Cmd::PickMode,
+        )
+        .named(format!("Modo de energia do Windows: {}", mode.name())),
+    );
+    let detail = if mode.ac {
+        "Com o carregador ligado. O Windows guarda outro modo para a bateria"
+    } else {
+        "Na bateria. O Windows guarda outro modo para o carregador"
+    };
+    [
+        Item::Group("Windows".into()),
+        Item::Card(Card {
+            icon: "\u{EC48}",
+            title: "Modo de energia do Windows".into(),
+            detail: detail.into(),
+            warning,
+            controls,
+            ..Default::default()
+        }),
+    ]
 }
 fn switch(icon: &'static str, title: &str, detail: &str, on: bool, cmd: Cmd) -> Item {
     Item::Card(Card {
@@ -641,7 +692,7 @@ fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
             "O Windows não devolveu o plano ativo. Prima F5 para tentar de novo.".into(),
         )];
     };
-    let cards = catalog::all().iter().filter(|entry| keep(entry));
+    let cards = catalog::ordered().into_iter().filter(|entry| keep(entry));
     let cards = cards.filter_map(|entry| {
         let card = if entry.toggle {
             let state = data.system.iter().find(|state| state.id == entry.id);
@@ -1177,7 +1228,7 @@ mod tests {
     #[test]
     fn lists_grow_with_their_longest_value_within_limits() {
         assert_eq!(list_width(&["Nunca"], 190, 270), 190);
-        let long = "Tendência de poupança de energia na reprodução de vídeo";
+        let long = "Uma escolha com um nome comprido demais para a sua lista";
         assert_eq!(list_width(&["Nunca", long], 190, 270), 270);
         let middle = list_width(&["Eficiente agressivo no garantido"], 190, 270);
         assert!((230..270).contains(&middle), "{middle}");
@@ -1255,6 +1306,40 @@ mod tests {
         assert!(matches!(build(&app).as_slice(), [Item::Empty(text)] if text.contains("alterada")));
     }
     #[test]
+    fn every_choice_fits_in_its_list() {
+        for (name, most) in tweaks::all()
+            .iter()
+            .filter(|tweak| !tweak.toggle)
+            .flat_map(|tweak| tweak.names().map(|(_, name)| (name, 320)))
+            .chain(
+                catalog::all()
+                    .iter()
+                    .flat_map(|entry| entry.options.iter().map(|(_, name)| (&**name, 280))),
+            )
+        {
+            let width = crate::theme::measure(name, 14, false, 4000, 96).0;
+            assert!(width + 42 <= most, "{name}: {width}");
+        }
+    }
+    #[test]
+    fn the_plans_page_says_when_the_mode_of_windows_replaces_values() {
+        let mut data = sample();
+        let card = |data: &Snapshot| {
+            let items = plans(data);
+            let mode = |card: &&&Card| card.title == "Modo de energia do Windows";
+            cards(&items).iter().find(mode).map(|card| (*card).clone())
+        };
+        let Some(mode) = data.mode.as_mut() else {
+            assert!(card(&data).is_none());
+            return;
+        };
+        mode.pretend(mode::PLAN_VALUES);
+        let quiet = card(&data).unwrap();
+        assert!(quiet.warning.is_empty() && quiet.controls.len() == 1);
+        assert_eq!(quiet.controls[0].cmd, Cmd::PickMode);
+        assert_eq!(quiet.controls[0].text, "Equilibrado");
+    }
+    #[test]
     fn a_plan_that_windows_changed_says_which_way_the_repair_goes() {
         let mut data = sample();
         let line =
@@ -1319,6 +1404,8 @@ mod tests {
             search: String::new(),
             data,
             notice: None,
+            undo: Vec::new(),
+            job: None,
             tab: 0,
             filter: Filter::All,
             show: Show::All,

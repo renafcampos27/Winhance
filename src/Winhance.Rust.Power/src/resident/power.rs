@@ -117,7 +117,7 @@ fn has_battery() -> bool {
 
 /// Set while presses of the plan key wait behind a change of plan.
 pub static MOVE_ON: AtomicBool = AtomicBool::new(false);
-/// Windows, for a plan chosen with a shortcut. When more presses wait, this plan
+/// Windows, for a plan chosen by the person. When more presses wait, this plan
 /// is only passed on the way, and its values are not worth the time. Remembers
 /// that it said so.
 #[derive(Default)]
@@ -543,7 +543,8 @@ fn activate_installed(
     };
     let pt = prefs.portuguese();
     let mut passed = false;
-    if matches!(selection, Selection::Shortcut) {
+    if matches!(selection, Selection::Shortcut | Selection::Window { .. }) {
+        // The window checks the values itself afterwards, see actions.rs.
         let mut io = Shortcut::default();
         activate_checked(&mut io, before, plan, &entries, pt, save)?;
         passed = io.0.get();

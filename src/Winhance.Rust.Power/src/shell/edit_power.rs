@@ -89,6 +89,10 @@ fn modes(entry: &crate::catalog::Entry, ac: Option<u32>, dc: Option<u32>) -> Vec
 pub fn limit(id: &str) -> u32 {
     field(id).map_or(100, |rule| u32::try_from(rule.max).unwrap_or(u32::MAX))
 }
+/// How Windows identifies a setting.
+pub fn setting_id(id: &str) -> Option<Guid> {
+    field(id).ok()?.setting.parse().ok()
+}
 /// None when this PC does not have the setting.
 pub fn read_setting(
     plan: Guid,
