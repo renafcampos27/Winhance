@@ -28,6 +28,7 @@ use runtime::{WorkStatus, tray};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Power::RegisterPowerSettingNotification;
 use windows_sys::core::GUID;
+use winhance_power::Guid;
 mod actions;
 mod catalog;
 mod mode;
@@ -38,6 +39,7 @@ mod place;
 mod plans;
 mod review;
 mod rules;
+mod saver;
 mod software;
 mod system;
 mod tasks;
@@ -94,6 +96,8 @@ struct App {
     undo: Vec<(&'static str, usize)>,
     /// What Windows is doing for this window on another thread.
     job: Option<String>,
+    /// Windows already uses this plan, while its values are still being checked.
+    early: Option<Guid>,
     /// Chosen part of the Privacy, Customize and Apps pages.
     tab: usize,
     filter: pages::Filter,
@@ -105,6 +109,16 @@ struct App {
     read: Instant,
     /// A change is waiting for the desktop shell to start again.
     explorer: bool,
+}
+impl App {
+    /// The list of groups beside the search. Short pages only need it for results.
+    fn jumps(&self) -> bool {
+        self.groups >= JUMP_FROM && (self.page.has_commands() || !self.search.trim().is_empty())
+    }
+    /// Pages without a row of commands have this button beside the search.
+    fn refreshes(&self) -> bool {
+        !self.page.has_commands() && self.search.trim().is_empty()
+    }
 }
 #[derive(Default)]
 struct Apps {
@@ -312,18 +326,14 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
             x += tab.width + 6;
             list.push((tab, area));
         }
-        if app.page.searchable() {
-            let text = if app.page == Page::Apps {
-                "Pesquisar aplicações"
-            } else {
-                "Pesquisar definições"
-            };
+        {
+            let jumps = app.jumps();
             // In a narrow window the icon takes its space from the field, not from the title.
-            let short = app.groups >= JUMP_FROM && width < JUMP_WORDS;
+            let short = (jumps || app.refreshes()) && width < JUMP_WORDS;
             let field = if short { 200 } else { 240 };
-            let find = Control::new(Kind::Search, text, field, Cmd::Search);
+            let find = Control::new(Kind::Search, "Pesquisar no Winhance", field, Cmd::Search);
             list.push((find, Rect::new(width - 12 - field, 24, field, 32)));
-            if app.groups >= JUMP_FROM {
+            if jumps {
                 let control = if width >= JUMP_WORDS {
                     Control::combo("Ir para…", JUMP, Cmd::Jump)
                         .named("Ir para um grupo desta página")
@@ -383,9 +393,10 @@ fn tools(h: HWND) -> Vec<(Control, Rect)> {
         } else if app.page.has_commands() {
             let quick = Control::combo("Ações rápidas", 146, Cmd::Quick);
             list.push((quick, Rect::new(width - 158, 80, 146, 32)));
-        } else {
-            let refresh = Control::button("Atualizar", "\u{E72C}", Cmd::Refresh);
-            let area = Rect::new(width - 12 - refresh.width, 24, refresh.width, 32);
+        } else if app.refreshes() {
+            let refresh = Control::icon("\u{E72C}", Tone::Plain, "Atualizar", Cmd::Refresh);
+            let field = if width < JUMP_WORDS { 200 } else { 240 };
+            let area = Rect::new(width - 20 - field - refresh.width, 24, refresh.width, 32);
             list.push((refresh, area));
         }
         if app.notice.is_some() {
@@ -480,13 +491,14 @@ fn paint(h: HWND) {
                     40,
                     p.sections[index],
                 );
-                let jump = match app.groups {
-                    _ if !app.page.searchable() => 0,
-                    count if count < JUMP_FROM => 0,
-                    _ if width >= JUMP_WORDS => JUMP + 8,
-                    _ => 0,
+                let jump = if app.jumps() && width >= JUMP_WORDS {
+                    JUMP + 8
+                } else if app.refreshes() && width >= JUMP_WORDS {
+                    40
+                } else {
+                    0
                 };
-                let room = jump + if app.page.searchable() { 270 } else { 150 };
+                let room = jump + 270;
                 let text = Rect::new(SIDE + 66, 10, width - SIDE - 66 - room, 38);
                 // A long title in a narrow window is drawn smaller, never cut.
                 let title = app.page.title();
@@ -564,7 +576,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         match msg {
             WM_CREATE => {
                 MAIN.set(h as usize);
-                let mut data = Snapshot::capture(None, None);
+                // The rest about the mode follows with the first reports of Windows.
+                let mode = mode::chosen(model::charger());
+                let mut data = Snapshot::capture_now(None, None, mode);
                 // Off-screen checks can ask to see a plan that Windows changed.
                 if test_option("--drift").is_some()
                     && let Some(plan) = data.plans.last_mut()
@@ -592,6 +606,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     notice: None,
                     undo: Vec::new(),
                     job: None,
+                    early: None,
                     tab: test_option("--tab").unwrap_or(0) as usize,
                     filter: pages::Filter::All,
                     groups: 0,
@@ -641,6 +656,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             WM_TIMER if wp == actions::PRESSED_TIMER => {
                 KillTimer(h, wp);
                 actions::drain(h);
+                0
+            }
+            _ if msg == WM_APP + 24 => {
+                actions::post(Cmd::PlanSeen(wp), null_mut());
                 0
             }
             _ if msg == WM_APP + 23 => {

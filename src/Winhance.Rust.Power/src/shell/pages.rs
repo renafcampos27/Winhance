@@ -6,11 +6,13 @@ use crate::editor::Setting;
 use crate::mode::{self, Mode};
 use crate::model::{Plan, Screen, Snapshot, difference};
 use crate::rules::Change;
+use crate::saver::Part;
 use crate::software::{self, Task, Way};
 use crate::theme::Tone;
 use crate::tweaks::{self, Place, Tweak};
 use crate::ui::{Card, Control, Item, Kind};
 use crate::{App, keys, options, power, system};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::{Win32::UI::WindowsAndMessaging::FindWindowW, core::w};
 use winhance_power::Guid;
 
@@ -102,10 +104,7 @@ impl Page {
     }
     /// Pages without commands start right below the title.
     pub fn has_commands(self) -> bool {
-        self.searchable() || self == Self::Plans
-    }
-    pub fn searchable(self) -> bool {
-        self.per_plan() || self.option_page() || self == Self::Apps
+        self.per_plan() || self.option_page() || matches!(self, Self::Apps | Self::Plans)
     }
     pub fn option_page(self) -> bool {
         matches!(self, Self::Privacy | Self::System | Self::Customize)
@@ -226,32 +225,205 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-pub fn build(app: &App) -> Vec<Item> {
-    let search = plain(app.search.trim());
-    match app.page {
-        page if page.option_page() => options_page(app.page, &app.data, &search, app.tab, app.show),
-        Page::Apps => software_page(app, &search),
-        page => content(page, &app.data, &search, app.light),
+/// "OneDrive" as "One Drive", so that both words are found.
+fn parted(text: &str) -> String {
+    let mut parts = String::with_capacity(text.len() + 8);
+    let mut small = false;
+    for c in text.chars() {
+        if small && c.is_uppercase() {
+            parts.push(' ');
+        }
+        small = c.is_lowercase();
+        parts.push(c);
+    }
+    parts
+}
+/// What the person typed. Every word has to be found, in any order.
+struct Find {
+    words: Vec<String>,
+    /// Also inside of words.
+    inside: bool,
+}
+impl Find {
+    fn new(text: &str, inside: bool) -> Self {
+        let words = plain(text).split_whitespace().map(str::to_owned).collect();
+        Self { words, inside }
+    }
+    fn nothing(&self) -> bool {
+        self.words.is_empty()
+    }
+    fn hits(&self, texts: &[&str]) -> bool {
+        let texts: Vec<String> = texts
+            .iter()
+            .flat_map(|text| [plain(text), plain(&parted(text))])
+            .collect();
+        self.words.iter().all(|word| {
+            texts.iter().any(|text| {
+                text.match_indices(word.as_str()).any(|(at, _)| {
+                    let before = text[..at].chars().next_back();
+                    self.inside || !before.is_some_and(char::is_alphanumeric)
+                })
+            })
+        })
     }
 }
-fn content(page: Page, data: &Snapshot, search: &str, light: bool) -> Vec<Item> {
-    let search = plain(search.trim());
-    if page.per_plan() && !search.is_empty() {
-        return settings(data, |entry| {
-            [&entry.title, &entry.detail, &entry.group, entry.section()]
-                .iter()
-                .any(|text| plain(text).contains(&search))
+
+pub fn build(app: &App) -> Vec<Item> {
+    if !app.search.trim().is_empty() {
+        // "tema" means the word, not "sistema". Only without such a word do parts count.
+        let results = [false, true]
+            .map(|inside| Find::new(&app.search, inside))
+            .iter()
+            .map(|find| everywhere(app, find))
+            .find(|items| !items.is_empty());
+        return results.unwrap_or_else(|| {
+            let text = if app.page.option_page() && app.show != Show::All {
+                "Nada corresponde à pesquisa com este filtro. Prima Esc para a apagar."
+            } else {
+                "Nada no Winhance corresponde à pesquisa. Prima Esc para a apagar."
+            };
+            vec![Item::Empty(text.into())]
         });
     }
+    let none = Find::new("", false);
+    match app.page {
+        page if page.option_page() => options_page(app.page, &app.data, &none, app.tab, app.show),
+        Page::Apps => software_page(app, &none),
+        Page::Plans => plans(&app.data, app.early),
+        page => content(page, &app.data, app.light),
+    }
+}
+fn content(page: Page, data: &Snapshot, light: bool) -> Vec<Item> {
     match page {
-        Page::Plans => plans(data),
-        Page::Energy => settings(data, |entry| !entry.processor()),
-        Page::Processor => settings(data, Entry::processor),
+        Page::Plans => plans(data, None),
+        Page::Energy => settings(data, |entry| !entry.processor(), |_| true),
+        Page::Processor => settings(data, Entry::processor, |_| false),
         Page::Screens => screens(data),
         Page::Automation => automation(data),
         Page::Keys => function_keys(data),
         _ => preferences(data, light),
     }
+}
+/// The results of the open page come first. Those of the others say where they live.
+fn everywhere(app: &App, find: &Find) -> Vec<Item> {
+    let mut pages = PAGES.to_vec();
+    pages.sort_by_key(|page| *page != app.page);
+    let filtered = app.page.option_page() && app.show != Show::All;
+    let mut results = Vec::new();
+    for page in pages {
+        let here = page == app.page;
+        if filtered && !page.option_page() {
+            // The filter only means something for the options of Windows.
+            continue;
+        }
+        let items = match page {
+            Page::Energy | Page::Processor => {
+                let right = |entry: &Entry| entry.processor() == (page == Page::Processor);
+                let hit = |entry: &Entry| {
+                    find.hits(&[&entry.title, &entry.detail, &entry.group, entry.section()])
+                };
+                let saver = |part: Part| {
+                    page == Page::Energy && find.hits(&[part.title(), part.detail(), "Bateria"])
+                };
+                settings(&app.data, |entry| right(entry) && hit(entry), saver)
+            }
+            page if page.option_page() => options_page(page, &app.data, find, 0, app.show),
+            Page::Apps if here => software_page(app, find),
+            Page::Apps => apps_found(find),
+            Page::Plans => only(plans(&app.data, app.early), find),
+            page => only(content(page, &app.data, app.light), find),
+        };
+        if matches!(items.as_slice(), [] | [Item::Empty(_)]) {
+            continue;
+        }
+        let plan = match app.data.editing.and_then(|id| app.data.plan(id)) {
+            Some(plan) if page.per_plan() => format!(" · {}", plan.name),
+            _ => String::new(),
+        };
+        results.extend(items.into_iter().map(|item| match item {
+            Item::Group(name) if !here => Item::Group(format!("{} · {name}{plan}", page.name())),
+            item => item,
+        }));
+    }
+    results
+}
+/// The cards of a short page that match, each group with its title.
+fn only(items: Vec<Item>, find: &Find) -> Vec<Item> {
+    let mut kept = Vec::new();
+    let mut group = String::new();
+    let mut shown = true;
+    for item in items {
+        let item = match item {
+            Item::Group(name) => {
+                (group, shown) = (name, false);
+                continue;
+            }
+            Item::Card(card) => {
+                let hit = find.hits(&[&card.title, &card.detail, &group]);
+                hit.then_some(Item::Card(card))
+            }
+            Item::Keys(keys) => {
+                let hit = |(key, control): &(String, Control)| find.hits(&[key, &control.name]);
+                let keys: Vec<_> = keys.into_iter().filter(hit).collect();
+                (!keys.is_empty()).then_some(Item::Keys(keys))
+            }
+            Item::Empty(_) => None,
+        };
+        if let Some(item) = item {
+            if !shown {
+                kept.push(Item::Group(group.clone()));
+                shown = true;
+            }
+            kept.push(item);
+        }
+    }
+    // Cards before the first title still need one for the name of the page.
+    if kept
+        .first()
+        .is_some_and(|item| !matches!(item, Item::Group(_)))
+    {
+        kept.insert(0, Item::Group("Geral".into()));
+    }
+    kept
+}
+/// Reading which apps are installed takes a while, so the others pages only point there.
+fn apps_found(find: &Find) -> Vec<Item> {
+    let hit = |app: &&software::App| find.hits(&[&app.name, &app.detail, &app.group]);
+    let found: Vec<&str> = software::all()
+        .iter()
+        .filter(hit)
+        .map(|app| &*app.name)
+        .collect();
+    let detail = match found.as_slice() {
+        [] => return Vec::new(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} e {second}"),
+        [first, second, rest @ ..] => format!("{first}, {second} e mais {}", rest.len()),
+    };
+    let title = match found.len() {
+        1 => "1 aplicação encontrada".into(),
+        n => format!("{n} aplicações encontradas"),
+    };
+    vec![
+        Item::Group("Instalar ou remover".into()),
+        Item::Card(Card {
+            icon: Page::Apps.glyph(),
+            title,
+            detail,
+            controls: vec![
+                Control::button("Ver", "", Cmd::SeeApps).named("Ver as aplicações encontradas"),
+            ],
+            ..Default::default()
+        }),
+    ]
+}
+
+static IDLE_SHOWN: AtomicBool = AtomicBool::new(false);
+pub fn idle_shown() -> bool {
+    IDLE_SHOWN.load(Relaxed)
+}
+pub fn show_idle(on: bool) {
+    IDLE_SHOWN.store(on, Relaxed);
 }
 
 /// Groups keep the position of their first card.
@@ -272,40 +444,36 @@ fn grouped<'a>(cards: impl Iterator<Item = (&'a str, Card)>, empty: &str) -> Vec
         .collect()
 }
 
-fn options_page(page: Page, data: &Snapshot, search: &str, tab: usize, show: Show) -> Vec<Item> {
+fn options_page(page: Page, data: &Snapshot, find: &Find, tab: usize, show: Show) -> Vec<Item> {
     let here = |tweak: &&&'static Tweak| {
         if !show.keeps(tweak, data.tweaks.get(&tweak.id)) {
             return false;
         }
-        if !search.is_empty() {
-            return [&tweak.title, &tweak.detail, &tweak.group]
-                .iter()
-                .any(|text| plain(text).contains(search));
-        }
-        match (page, tweak.page) {
-            (Page::Privacy, Place::Privacy) => tab == usize::from(tweak.intelligence()),
-            (Page::System, Place::Games) => tab == 0,
-            (Page::System, Place::Services) => tab == 1,
-            (Page::System, Place::Tasks) => tab == 2,
-            (Page::System, Place::Effects) => tab == 3,
-            (Page::System, Place::Updates) => tab == 4,
-            (Page::System, Place::Sound) => tab == 5,
-            (Page::System, Place::Notices) => tab == 6,
-            (Page::Customize, Place::Explorer) => tab == 0,
-            (Page::Customize, Place::Taskbar) => tab == 1,
-            (Page::Customize, Place::Start) => tab == 2,
-            (Page::Customize, Place::Theme) => tab == 3,
-            _ => false,
-        }
+        let (home, part) = match tweak.page {
+            Place::Privacy => (Page::Privacy, usize::from(tweak.intelligence())),
+            Place::Games => (Page::System, 0),
+            Place::Services => (Page::System, 1),
+            Place::Tasks => (Page::System, 2),
+            Place::Effects => (Page::System, 3),
+            Place::Updates => (Page::System, 4),
+            Place::Sound => (Page::System, 5),
+            Place::Notices => (Page::System, 6),
+            Place::Explorer => (Page::Customize, 0),
+            Place::Taskbar => (Page::Customize, 1),
+            Place::Start => (Page::Customize, 2),
+            Place::Theme => (Page::Customize, 3),
+        };
+        home == page
+            && if find.nothing() {
+                tab == part
+            } else {
+                find.hits(&[&tweak.title, &tweak.detail, &tweak.group])
+            }
     };
     let cards = tweaks::all().iter().filter(here);
     grouped(
         cards.map(|tweak| (&*tweak.group, tweak_card(tweak, data))),
-        if search.is_empty() {
-            show.nothing()
-        } else {
-            Show::All.nothing()
-        },
+        show.nothing(),
     )
 }
 fn tweak_icon(tweak: &Tweak) -> &'static str {
@@ -433,15 +601,14 @@ fn tweak_card(tweak: &'static Tweak, data: &Snapshot) -> Card {
     }
 }
 
-fn software_page(app: &App, search: &str) -> Vec<Item> {
+fn software_page(app: &App, find: &Find) -> Vec<Item> {
     let none = software::Found::default();
     let found = app.apps.found.as_ref().unwrap_or(&none);
     let here = |item: &&'static software::App| {
-        let text = [&item.name, &item.detail, &item.group];
-        if search.is_empty() {
+        if find.nothing() {
             item.kind as usize == app.tab
         } else {
-            text.iter().any(|text| plain(text).contains(search))
+            find.hits(&[&item.name, &item.detail, &item.group])
         }
     };
     let cards = software::all().iter().filter(here).filter_map(|item| {
@@ -542,10 +709,12 @@ fn rate_text(rates: &[(String, u32)], screens: &[Screen]) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-fn plans(data: &Snapshot) -> Vec<Item> {
+fn plans(data: &Snapshot, early: Option<Guid>) -> Vec<Item> {
+    // Windows uses the new plan already, though its values are still being checked.
+    let active_now = early.or(data.active);
     let mut items = vec![Item::Group("Planos instalados".into())];
     for plan in &data.plans {
-        let active = data.active == Some(plan.id);
+        let active = active_now == Some(plan.id);
         let mut detail = range(plan);
         if let Some(rates) = rate_text(&plan.rates, &data.screens) {
             detail += &format!(" · {rates}");
@@ -603,7 +772,7 @@ fn plans(data: &Snapshot) -> Vec<Item> {
         ));
     }
     if let Some(mode) = &data.mode {
-        items.extend(mode_card(mode, data));
+        items.extend(mode_card(mode, data, early.is_some()));
     }
     items.push(Item::Group("Comportamento".into()));
     items.push(switch(
@@ -624,8 +793,11 @@ fn plans(data: &Snapshot) -> Vec<Item> {
 }
 /// The mode belongs to Windows and lies over the plan, so the page says when it
 /// takes the place of values that the person chose.
-fn mode_card(mode: &Mode, data: &Snapshot) -> [Item; 2] {
-    let plan = data.active.and_then(|id| data.plan(id));
+fn mode_card(mode: &Mode, data: &Snapshot, changing: bool) -> [Item; 2] {
+    let plan = data
+        .active
+        .filter(|_| !changing)
+        .and_then(|id| data.plan(id));
     let lost = plan.map(|plan| (plan, mode.replaced(&plan.under_mode)));
     let mut controls = Vec::new();
     let mut warning = String::new();
@@ -691,27 +863,105 @@ fn matches(setting: &Setting, wanted: [Option<u32>; 2]) -> bool {
         .all(|(now, wanted)| now.is_none() || now == wanted)
 }
 
-fn settings(data: &Snapshot, keep: impl Fn(&Entry) -> bool) -> Vec<Item> {
+fn settings(
+    data: &Snapshot,
+    keep: impl Fn(&Entry) -> bool,
+    saver: impl Fn(Part) -> bool,
+) -> Vec<Item> {
     let Some(plan) = data.editing else {
         return vec![Item::Empty(
             "O Windows não devolveu o plano ativo. Prima F5 para tentar de novo.".into(),
         )];
     };
-    let cards = catalog::ordered().into_iter().filter(|entry| keep(entry));
-    let cards = cards.filter_map(|entry| {
-        let card = if entry.toggle {
+    let mut idle = 0;
+    let mut cards: Vec<(&str, Card)> = Vec::new();
+    let mut savers = Some([Part::Level, Part::Policy]);
+    for entry in catalog::ordered() {
+        // The energy saver comes first in the group that it belongs to.
+        if entry.section() == BATTERY
+            && let Some(parts) = savers.take()
+        {
+            let parts = parts.into_iter().filter(|part| saver(*part));
+            let shown = parts.filter_map(|part| saver_card(plan, part, data));
+            cards.extend(shown.map(|card| (BATTERY, card)));
+        }
+        if !keep(entry) {
+            continue;
+        }
+        if entry.toggle {
             let state = data.system.iter().find(|state| state.id == entry.id);
-            state.map(|state| system_card(state, entry))
-        } else {
-            let setting = data.settings.iter().find(|s| s.id == entry.id);
-            setting.map(|setting| setting_card(plan, setting, entry, data))
+            cards.extend(state.map(|state| (entry.section(), system_card(state, entry))));
+            continue;
+        }
+        let Some(setting) = data.settings.iter().find(|s| s.id == entry.id) else {
+            continue;
         };
-        card.map(|card| (entry.section(), card))
-    });
+        if data.self_driven && entry.section() == catalog::LOAD {
+            idle += 1;
+            if !idle_shown() {
+                continue;
+            }
+        }
+        cards.push((entry.section(), setting_card(plan, setting, entry, data)));
+    }
+    if idle > 0 {
+        let text = if idle_shown() { "Esconder" } else { "Mostrar" };
+        let button = Control::button(text, "", Cmd::ShowIdle)
+            .named(format!("{text} as opções sem efeito neste processador"));
+        let card = Card {
+            icon: "\u{E946}",
+            title: match idle {
+                1 => "1 opção sem efeito neste processador".into(),
+                n => format!("{n} opções sem efeito neste processador"),
+            },
+            detail: "Este processador escolhe a velocidade sozinho (HWP). Estas opções são para os que não o fazem".into(),
+            controls: vec![button],
+            ..Default::default()
+        };
+        // Before its options when they are shown, and at the end when they are not.
+        let place = cards.iter().position(|(name, _)| *name == catalog::LOAD);
+        cards.insert(place.unwrap_or(cards.len()), (catalog::LOAD, card));
+    }
     grouped(
-        cards,
+        cards.into_iter(),
         "Nenhuma definição corresponde à pesquisa. Prima Esc para a apagar.",
     )
+}
+const BATTERY: &str = "Bateria";
+/// Windows keeps these by itself, so they have no advice and no saved value.
+fn saver_card(plan: Guid, part: Part, data: &Snapshot) -> Option<Card> {
+    if !data.battery {
+        return None;
+    }
+    let values = [true, false].map(|ac| data.saver.value(part, ac));
+    let shown: Vec<String> = values.iter().flatten().map(|n| part.label(*n)).collect();
+    let words: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let width = list_width(&words, FIELD, 280);
+    let sides = [(true, "Na corrente"), (false, "Na bateria")];
+    let controls: Vec<Control> = sides
+        .iter()
+        .zip(values)
+        .filter_map(|((ac, caption), value)| {
+            let text = part.label(value?);
+            let name = format!("{}, {}: {text}", part.title(), caption.to_lowercase());
+            let control = Control::combo(text, width, Cmd::PickSaver(plan, part, *ac));
+            Some(control.named(name).caption(caption))
+        })
+        .collect();
+    let on = data.mode.as_ref().is_some_and(|mode| mode.saver);
+    let on = on && part == Part::Level && data.active == Some(plan);
+    (!controls.is_empty()).then(|| Card {
+        icon: "\u{E83F}",
+        title: part.title().into(),
+        detail: part.detail().into(),
+        pills: if on {
+            vec![(Tone::Warn, "Ligada agora")]
+        } else {
+            vec![]
+        },
+        controls,
+        ..Default::default()
+    })
 }
 
 /// These options do not belong to a plan, so the card says so.
@@ -1192,6 +1442,8 @@ fn preferences(data: &Snapshot, light: bool) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saver::Saver;
+    use serde_json::json;
     fn sample() -> Snapshot {
         Snapshot::capture(None, None)
     }
@@ -1205,34 +1457,148 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn every_supported_setting_is_on_exactly_one_page() {
-        let data = sample();
-        let energy = content(Page::Energy, &data, "", false);
-        let cpu = content(Page::Processor, &data, "", false);
-        let shown = cards(&energy).len() + cards(&cpu).len();
-        assert_eq!(shown, data.settings.len() + data.system.len());
-        assert!(shown > 20, "{shown}");
-        for card in cards(&energy).into_iter().chain(cards(&cpu)) {
-            assert!(!card.controls.is_empty() && !card.detail.is_empty());
-        }
-    }
+    /// The switch for the hidden settings is one for the whole program.
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn search_finds_text_across_both_pages() {
-        let data = sample();
-        for page in [Page::Energy, Page::Processor] {
-            let found = content(page, &data, " NÚCLEOS ", false);
-            let read = (
-                data.active,
-                data.editing,
-                data.settings.len(),
-                data.plans.len(),
-            );
-            assert_eq!(cards(&found).len(), 2, "{page:?} {read:?}");
+    fn every_supported_setting_is_on_exactly_one_page() {
+        let _alone = ALONE.lock();
+        let mut data = sample();
+        let count = |data: &Snapshot| {
+            let energy = content(Page::Energy, data, false);
+            let cpu = content(Page::Processor, data, false);
+            for card in cards(&energy).into_iter().chain(cards(&cpu)) {
+                assert!(!card.controls.is_empty() && !card.detail.is_empty());
+            }
+            cards(&energy).len() + cards(&cpu).len()
+        };
+        data.battery = false;
+        data.self_driven = false;
+        let all = data.settings.len() + data.system.len();
+        assert_eq!(count(&data), all);
+        assert!(all > 20, "{all}");
+        // The two of the energy saver come on top, where there is a battery.
+        data.battery = true;
+        data.saver = Saver::sample();
+        assert_eq!(count(&data), all + 2);
+        // One card stands for the settings without effect, until they are wanted.
+        data.self_driven = true;
+        let load = |s: &&Setting| catalog::find(s.id).unwrap().section() == catalog::LOAD;
+        let idle = data.settings.iter().filter(load).count();
+        assert!(idle > 1);
+        assert_eq!(count(&data), all + 2 - idle + 1);
+        show_idle(true);
+        assert_eq!(count(&data), all + 2 + 1);
+        show_idle(false);
+    }
+    fn titles(items: &[Item]) -> Vec<&str> {
+        let group = |item| match item {
+            &Item::Group(ref name) => Some(name.as_str()),
+            _ => None,
+        };
+        items.iter().filter_map(group).collect()
+    }
+    #[test]
+    fn the_search_finds_the_same_from_every_page() {
+        let _alone = ALONE.lock();
+        let mut data = sample();
+        data.battery = true;
+        data.saver = Saver::sample();
+        data.prefs.data = json!({});
+        let mut app = view(data);
+        for text in [
+            "hibernar",
+            "miniaturas",
+            "F4",
+            "NÚCLEOS",
+            "poupança bateria",
+        ] {
+            app.search = text.into();
+            let mut counts = Vec::new();
+            for page in PAGES.into_iter().filter(|page| *page != Page::Apps) {
+                app.page = page;
+                let items = build(&app);
+                let keys: usize = items
+                    .iter()
+                    .map(|item| match item {
+                        Item::Keys(keys) => keys.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                counts.push(cards(&items).len() + keys);
+                // What is on another page says so.
+                let names = PAGES.map(Page::name);
+                let away =
+                    |title: &&&str| names.iter().any(|n| title.starts_with(&format!("{n} · ")));
+                let titles = titles(&items);
+                let first_away = titles.iter().position(|t| away(&t)).unwrap_or(titles.len());
+                assert!(titles[first_away..].iter().all(|t| away(&t)), "{titles:?}");
+                assert!(
+                    !titles
+                        .iter()
+                        .any(|t| t.starts_with(&format!("{} · ", page.name())))
+                );
+            }
+            assert!(counts[0] > 0, "{text}");
+            assert!(counts.iter().all(|n| *n == counts[0]), "{text} {counts:?}");
         }
-        let none = content(Page::Energy, &data, "zzz", false);
-        assert!(matches!(none.as_slice(), [Item::Empty(_)]));
+        app.search = "zzz".into();
+        assert!(matches!(build(&app).as_slice(), [Item::Empty(_)]));
+    }
+    #[test]
+    fn a_search_means_words_first_and_parts_of_them_only_without_any() {
+        let hits = |text: &str, inside: bool, other: &str| Find::new(text, inside).hits(&[other]);
+        assert!(hits("tema", false, "Tema do Windows") && !hits("tema", false, "Sistema"));
+        assert!(hits("tema", true, "Sistema"));
+        assert!(hits("ecra desligar", false, "Desligar o ecrã"), "any order");
+        assert!(!hits("ecra disco", false, "Desligar o ecrã"), "every word");
+        assert!(hits("drive", false, "Remover o OneDrive") && hits("onedrive", false, "OneDrive"));
+        assert!(hits("wi-fi", false, "Sensor de Wi-Fi") && hits("fi", false, "Wi-Fi"));
+        let mut app = view(sample());
+        app.page = Page::Customize;
+        app.search = "tema".into();
+        let items = build(&app);
+        assert!(!cards(&items).is_empty());
+        let find = Find::new("tema", false);
+        for card in cards(&items) {
+            // The group can be the reason, so only what names a system alone is wrong.
+            let sure = find.hits(&[&card.title, &card.detail]);
+            assert!(
+                sure || !plain(&card.title).contains("sistema"),
+                "{}",
+                card.title
+            );
+        }
+        app.search = "drive".into();
+        assert!(
+            cards(&build(&app))
+                .iter()
+                .any(|c| c.title.contains("OneDrive"))
+        );
+    }
+    #[test]
+    fn a_plan_counts_as_active_while_its_values_are_checked() {
+        let data = sample();
+        let Some(next) = data
+            .plans
+            .iter()
+            .map(|p| p.id)
+            .find(|id| Some(*id) != data.active)
+        else {
+            return;
+        };
+        let active = |early: Option<Guid>| -> Vec<String> {
+            let items = plans(&data, early);
+            let marked = |c: &&&Card| c.pills.contains(&(Tone::Accent, "Plano ativo"));
+            cards(&items)
+                .iter()
+                .filter(marked)
+                .map(|c| c.title.clone())
+                .collect()
+        };
+        let name = |id: Guid| data.plan(id).unwrap().name.clone();
+        assert_eq!(active(None), [name(data.active.unwrap())]);
+        assert_eq!(active(Some(next)), [name(next)]);
     }
 
     #[test]
@@ -1364,7 +1730,7 @@ mod tests {
     fn the_plans_page_says_when_the_mode_of_windows_replaces_values() {
         let mut data = sample();
         let card = |data: &Snapshot| {
-            let items = plans(data);
+            let items = plans(data, None);
             let mode = |card: &&&Card| card.title == "Modo de energia do Windows";
             cards(&items).iter().find(mode).map(|card| (*card).clone())
         };
@@ -1410,7 +1776,7 @@ mod tests {
         let line =
             "Estado mínimo do processador: o Windows tem 5% e o valor guardado é 0% (corrente)";
         data.plans[0].drift = vec![line.into()];
-        let items = plans(&data);
+        let items = plans(&data, None);
         let card = cards(&items)[0];
         assert_eq!(card.warning, line);
         let repair = card
@@ -1423,7 +1789,7 @@ mod tests {
         assert!(repair.hint.contains("Escreve no Windows") && repair.hint.contains("não mudam"));
         // A plan without a difference has no such button.
         data.plans[0].drift.clear();
-        let items = plans(&data);
+        let items = plans(&data, None);
         assert!(
             !cards(&items)[0]
                 .controls
@@ -1471,6 +1837,7 @@ mod tests {
             notice: None,
             undo: Vec::new(),
             job: None,
+            early: None,
             tab: 0,
             filter: Filter::All,
             show: Show::All,

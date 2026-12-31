@@ -5,6 +5,7 @@ use crate::mode;
 use crate::model::{Screen, Snapshot};
 use crate::pages::{self, FILTERS, Page};
 use crate::rules::Change;
+use crate::saver;
 use crate::software::{self, Event, Task, Way};
 use crate::theme::Tone;
 use crate::tweaks;
@@ -38,6 +39,15 @@ pub enum Cmd {
     PickMode,
     /// The power mode of Windows, by its place in the list.
     Mode(usize),
+    /// The plan that is being activated is in use. The number says which work it was.
+    PlanSeen(usize),
+    /// When the energy saver of Windows turns on, in one plan and for one source.
+    PickSaver(Guid, saver::Part, bool),
+    Saver(Guid, saver::Part, bool, u32),
+    /// Settings without effect on this processor: shown or not.
+    ShowIdle,
+    /// The apps that the search found.
+    SeeApps,
     /// The energy page of the Windows settings.
     WindowsPower,
     /// Windows reports other processor values in use.
@@ -122,6 +132,9 @@ impl Cmd {
                 | Self::CloseNotice
                 | Self::JobDone
                 | Self::ModeSeen
+                | Self::PlanSeen(_)
+                | Self::ShowIdle
+                | Self::SeeApps
                 | Self::Edit(_)
                 | Self::Invalid(_)
         )
@@ -136,6 +149,8 @@ impl Cmd {
             Self::Activate(_)
                 | Self::Mode(_)
                 | Self::PickMode
+                | Self::PickSaver(..)
+                | Self::Saver(..)
                 | Self::Manage(_)
                 | Self::Repair(_)
                 | Self::New
@@ -165,6 +180,7 @@ impl Cmd {
             self,
             Self::PickPlan
                 | Self::PickMode
+                | Self::PickSaver(..)
                 | Self::Choose(..)
                 | Self::PickTweak(_)
                 | Self::PickFilter
@@ -202,6 +218,8 @@ thread_local! {
     static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
     /// Choices made while Windows is still busy with the one before.
     static MISSED: Cell<bool> = const { Cell::new(false) };
+    /// Counts the works, so that late news of an earlier one is not mixed up.
+    static JOB: Cell<usize> = const { Cell::new(0) };
     static HELD: RefCell<Vec<Cmd>> = const { RefCell::new(Vec::new()) };
 }
 /// Changing a plan or the mode takes Windows seconds. The window goes on meanwhile.
@@ -228,6 +246,7 @@ fn start(
         })
         .map_err(|e| e.to_string())?;
     WORK.set(Some(thread));
+    JOB.set(JOB.get() + 1);
     with(|app| app.job = Some(text.clone()));
     notice(Tone::Accent, text);
     Ok(Outcome::Redraw)
@@ -270,7 +289,7 @@ fn job_done() -> Result<Outcome, String> {
     };
     let result = work.join();
     let other = edited_apart();
-    with(|app| app.job = None);
+    with(|app| (app.job, app.early) = (None, None));
     let result = match result {
         Ok((result, data)) => {
             show(data);
@@ -331,7 +350,12 @@ pub fn drain(main: HWND) {
     while let Some((cmd, anchor)) = QUEUE.with_borrow_mut(VecDeque::pop_front) {
         let from_outside = matches!(
             cmd,
-            Cmd::Sync(_) | Cmd::Fresh | Cmd::ModeSeen | Cmd::JobDone | Cmd::AppNews
+            Cmd::Sync(_)
+                | Cmd::Fresh
+                | Cmd::ModeSeen
+                | Cmd::PlanSeen(_)
+                | Cmd::JobDone
+                | Cmd::AppNews
         );
         // Building the page again between press and release would lose the click.
         if from_outside && unsafe { IsChild(main, GetCapture()) } != 0 {
@@ -392,8 +416,12 @@ fn simulate(main: HWND, cmd: &Cmd) {
     if let Cmd::Activate(plan) = cmd {
         let name = name_of(*plan);
         let plan = *plan;
+        let (window, job) = (main as usize, JOB.get() + 1);
+        GOAL.set(Some(plan));
         let _ = start(main, format!("A mudar para {name}…"), move || {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            unsafe { PostMessageW(window as HWND, WM_APP + 24, job, 0) };
+            std::thread::sleep(std::time::Duration::from_millis(1100));
             Ok(Outcome::Simulated(plan))
         });
         refresh_window(main, true);
@@ -427,7 +455,8 @@ fn edited_apart() -> Option<Guid> {
 pub fn capture(fresh_screens: bool) {
     let editing = edited_apart();
     let screens = with(|app| (!fresh_screens).then(|| std::mem::take(&mut app.data.screens)));
-    show(Snapshot::capture(editing, screens));
+    let mode = with(|app| app.data.mode.clone());
+    show(Snapshot::capture_now(editing, screens, mode));
 }
 /// What was read before this moment is old now.
 fn show(mut data: Snapshot) {
@@ -516,6 +545,7 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             | Cmd::Tab(_)
             | Cmd::KeySeen
             | Cmd::ModeSeen
+            | Cmd::PlanSeen(_)
             | Cmd::Undo
     );
     if let Cmd::Sync(screens) = cmd {
@@ -677,6 +707,9 @@ fn activate(plan: Guid, force: bool) -> Result<Outcome, String> {
     let path = preferences_path()?;
     let keep = keeps_values(plan);
     let name = name_of(plan);
+    if plan != before {
+        watch_for(plan);
+    }
     start(
         main_window(),
         format!("A mudar para {name}…"),
@@ -706,6 +739,74 @@ fn activate(plan: Guid, force: bool) -> Result<Outcome, String> {
             Ok(Outcome::DoneWithScreens(text))
         },
     )
+}
+
+/// Tells the window as soon as Windows uses the plan. Checking its values takes
+/// seconds more. On a thread of its own, because Windows answers slowly meanwhile.
+fn watch_for(plan: Guid) {
+    let (window, job) = (main_window() as usize, JOB.get() + 1);
+    let _ = std::thread::Builder::new().spawn(move || {
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while Instant::now() < end {
+            if winhance_power::active_scheme() == Ok(plan) {
+                unsafe { PostMessageW(window as HWND, WM_APP + 24, job, 0) };
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    });
+    GOAL.set(Some(plan));
+}
+/// Says that the plan is in use. If the check then fails, its message takes this one's place.
+fn plan_seen(job: usize) {
+    let Some(plan) = GOAL.get().filter(|_| job == JOB.get()) else {
+        return;
+    };
+    if with(|app| app.job.is_none()) {
+        return;
+    }
+    let text = format!(
+        "{} está ativo. A confirmar os valores guardados…",
+        name_of(plan)
+    );
+    with(|app| (app.job, app.early) = (Some(text.clone()), Some(plan)));
+    let waiting = HELD.with_borrow(|held| !held.is_empty());
+    // What waits was announced already and is the later news.
+    if !waiting {
+        notice(Tone::Good, text);
+    }
+}
+thread_local! {
+    static GOAL: Cell<Option<Guid>> = const { Cell::new(None) };
+}
+
+fn change_saver(
+    main: HWND,
+    plan: Guid,
+    part: saver::Part,
+    ac: bool,
+    value: u32,
+) -> Result<Outcome, String> {
+    let active = required_active()? == plan;
+    let path = preferences_path()?;
+    let keep = active && keeps_values(plan);
+    let text = format!("A guardar “{}”…", part.title());
+    start(main, text, move || {
+        saver::write(plan, part, ac, value)?;
+        if active {
+            // Windows takes a changed value when the plan is activated again.
+            power::activate_again(plan)?;
+            if keep {
+                settle(plan, &path, 1)?;
+            }
+        }
+        let source = if ac { "na corrente" } else { "na bateria" };
+        Ok(Outcome::Done(format!(
+            "{}: {}, {source}. Guardado no Windows, neste plano.",
+            part.title(),
+            part.label(value)
+        )))
+    })
 }
 
 /// The plan has saved values and the person wants them kept.
@@ -879,6 +980,23 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             }
         }
         Cmd::Mode(index) => return change_mode(main, index),
+        Cmd::PlanSeen(job) => plan_seen(job),
+        Cmd::PickSaver(plan, part, ac) => {
+            let now = with(|app| app.data.saver.value(part, ac)).ok_or("Definição indisponível")?;
+            let list = part.choices(now);
+            let items: Vec<_> = list
+                .iter()
+                .map(|(value, name)| choice(name.clone(), *value == now))
+                .collect();
+            if let Some(index) = ui::menu(main, anchor, false, &items)
+                && list[index].0 != now
+            {
+                return execute(main, Cmd::Saver(plan, part, ac, list[index].0), anchor);
+            }
+        }
+        Cmd::Saver(plan, part, ac, value) => return change_saver(main, plan, part, ac, value),
+        Cmd::ShowIdle => pages::show_idle(!pages::idle_shown()),
+        Cmd::SeeApps => with(|app| (app.page, app.tab) = (Page::Apps, 0)),
         Cmd::WindowsPower => {
             options::open_target(main, "ms-settings:batterysaver")?;
             return Ok(Outcome::Nothing);
@@ -938,7 +1056,8 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::AppNews => app_news(),
         Cmd::Edit(plan) => {
             let screens = with(|app| std::mem::take(&mut app.data.screens));
-            show(Snapshot::capture(Some(plan), Some(screens)));
+            let mode = with(|app| app.data.mode.clone());
+            show(Snapshot::capture_now(Some(plan), Some(screens), mode));
             with(|app| {
                 if !app.page.per_plan() {
                     app.page = Page::Energy;
@@ -1399,7 +1518,7 @@ pub const SHORTCUTS: &str = "\
 Ctrl+1 a Ctrl+9 e Ctrl+0\tAbrir uma das dez primeiras páginas\n\
 Ctrl+vírgula\tAbrir as Definições\n\
 Ctrl+Tab\tSecção seguinte da página (com Shift, a anterior)\n\
-Ctrl+F\tPesquisar na página\n\
+Ctrl+F\tPesquisar no Winhance\n\
 Ctrl+G\tIr para um grupo da página\n\
 Esc\tApagar a pesquisa ou repor o número que estava\n\
 Seta para cima ou para baixo\tAumentar ou diminuir um número\n\

@@ -35,6 +35,8 @@ pub fn find(id: &str) -> Option<&'static Entry> {
     all().iter().find(|entry| entry.id == id)
 }
 
+/// Only for processors that do not choose their speed by themselves.
+pub const LOAD: &str = "Reação à carga (processadores sem HWP)";
 const BUTTONS: &str = "Botões e menu Iniciar";
 const MEDIA: &str = "Multimédia e Web";
 /// The order of the parts of the Energia page. What people change most comes first.
@@ -104,7 +106,7 @@ impl Entry {
             | "processor-energy-performance-preference"
             | "power-throttling" => "Boost e eficiência",
             id if id.contains("core-parking") => "Estacionamento de núcleos",
-            _ => "Reação à carga (processadores sem HWP)",
+            _ => LOAD,
         }
     }
     pub fn icon(&self) -> &'static str {

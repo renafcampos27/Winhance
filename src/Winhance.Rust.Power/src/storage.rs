@@ -188,7 +188,23 @@ pub unsafe extern "system" fn winhance_write_document(
 }
 
 pub fn read_preferences(path: &Path) -> io::Result<(Vec<u8>, bool)> {
-    match read_preferences_document(path) {
+    let mut found = read_preferences_document(path);
+    // While another process saves, the file is missing or closed for a moment. The
+    // copy beside it is one change older, so it only counts when that lasts.
+    for _ in 0..8 {
+        let passing = |error: &io::Error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) || error.raw_os_error() == Some(32)
+        };
+        if !found.as_ref().is_err_and(passing) || !path.with_extension("json.bak").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        found = read_preferences_document(path);
+    }
+    match found {
         Ok(bytes) => Ok((bytes, false)),
         Err(primary) => match read_preferences_document(&path.with_extension("json.bak")) {
             Ok(bytes) => Ok((bytes, true)),
@@ -318,4 +334,43 @@ fn cancelled_export_preserves_original_and_removes_temporary_file() {
     assert_eq!(fs::read(&path).unwrap(), b"{}");
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+/// Windows takes the old file away a moment before the new one is there.
+#[test]
+fn a_reader_never_falls_back_to_the_copy_while_the_file_is_saved() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let dir = std::env::temp_dir().join(format!("winhance-gap-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("UserPreferences.json");
+    let copy = path.with_extension("json.bak");
+    let save = |n: u32| {
+        let bytes = format!("{{\"n\":{n}}}").into_bytes();
+        write_json_atomic(&path, Some(&copy), &bytes, || true)
+    };
+    save(0).unwrap();
+    save(1).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for n in 2..400 {
+                // A reader can hold the file for a moment. The app then tries again.
+                let _ = save(n);
+            }
+            done.store(true, Relaxed);
+        });
+        let (mut reads, mut old) = (0, 0);
+        while !done.load(Relaxed) {
+            let (bytes, recovered) = read_preferences(&path).unwrap();
+            assert!(bytes.starts_with(b"{\"n\":"));
+            reads += 1;
+            old += u32::from(recovered);
+        }
+        assert!(reads > 100, "{reads}");
+        assert_eq!(old, 0, "of {reads}");
+    });
+    // A file that really is gone still leaves the copy.
+    std::fs::remove_file(&path).unwrap();
+    assert!(read_preferences(&path).unwrap().1);
+    std::fs::remove_dir_all(dir).unwrap();
 }

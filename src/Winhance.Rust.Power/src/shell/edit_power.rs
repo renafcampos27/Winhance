@@ -89,6 +89,23 @@ fn modes(entry: &crate::catalog::Entry, ac: Option<u32>, dc: Option<u32>) -> Vec
 pub fn limit(id: &str) -> u32 {
     field(id).map_or(100, |rule| u32::try_from(rule.max).unwrap_or(u32::MAX))
 }
+/// Whether the processor chooses its own speed (HWP) and this plan lets it, on both
+/// sides. The settings for the reaction to load then have no effect.
+pub fn self_driven(plan: Guid) -> bool {
+    use std::arch::x86_64::__cpuid;
+    // Leaf 6 describes the power management, bit 7 of EAX is HWP.
+    let hwp = __cpuid(0).eax >= 6 && __cpuid(6).eax >> 7 & 1 == 1;
+    let id = |text: &str| text.parse::<Guid>().ok();
+    let (Some(group), Some(autonomous)) = (
+        id("54533251-82be-4824-96c1-47b60b740d00"),
+        id("8baa4a8a-14c6-4451-8e8b-14bdbd197537"),
+    ) else {
+        return false;
+    };
+    hwp && [true, false]
+        .iter()
+        .all(|ac| winhance_power::values::read(plan, group, autonomous, *ac) == Ok(1))
+}
 /// How Windows identifies a setting.
 pub fn setting_id(id: &str) -> Option<Guid> {
     field(id).ok()?.setting.parse().ok()
@@ -223,6 +240,14 @@ pub fn change(
     commit(&mut WindowsPower, plan, &entries, || edit.save(path, plan))?;
     crate::plans::schedule_check();
     Ok(())
+}
+/// Windows then takes values that were written meanwhile.
+pub fn activate_again(plan: Guid) -> Result<(), String> {
+    let _guard = lock_edits()?;
+    let mut io = WindowsPower;
+    require_active(&io, plan)?;
+    io.activate(plan)
+        .map_err(|code| format!("Falha ao ativar o plano (Windows {code})."))
 }
 pub fn activate_plan(path: &Path, before: Guid, plan: Guid, force: bool) -> Result<bool, String> {
     let _guard = lock_edits()?;

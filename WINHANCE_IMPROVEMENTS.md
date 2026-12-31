@@ -773,3 +773,25 @@ Not verified: the offer in the menu with the energy saver off (the same change w
 Copies in Downloads
 - Winhance_Rust_Fase27.12.exe, SHA-256 B026BEAA71342B6C972FFDEA5A326FEE7EF9946D99430BE1086ACC70EEA09AD6
 - Instalar_Winhance_Rust_Fase27.12.exe, SHA-256 7D513FA4ED38F63D6963BDD0ADC8D9584C5AA1F54CBA524BD6401B6CF2CC5BDB
+
+### Rust stage 27.13 · Opens faster, one search for everything, plans confirmed at once · 31 December 2026
+
+The person chose these five points. The first one corrects a delay that 27.12 brought.
+
+- **The window opens faster again.** 27.12 asked Windows which power mode counts before it showed the window, and that takes a fifth of a second. The question now follows afterwards. In turns, 27.11 / 27.12 / 27.13: 107 / 308 / 115 milliseconds.
+- **One search for the whole app**, on every page. The results of the open page come first, the others say where they live, such as "Energia · Suspender e hibernar · Equilibrado", and apps have a link. It looks for the beginnings of words, all of them, in any order: "tema" no longer finds every "sistema", and "drive" finds OneDrive. Only when no word begins like that do parts of words count.
+- **"Ativar" says at once that the plan is active** and that the check goes on. On the page 0.5 to 1.3 seconds after the click, 1.8 to 7.4 before. Leaving Poupança takes up to 7 seconds, because Windows is that slow then. A failed check still replaces the message.
+- **The energy saver of Windows** in each plan, in the group Bateria of the page Energia: the battery level that turns it on, and its policy. Windows keeps both in the plan. They are not part of the saved profiles, because earlier versions refuse a whole profile with a setting they do not know. Microsoft does not say what the policy "Agressivo" changes, and the card says that.
+- **Settings without effect** on a processor that chooses its speed by itself (HWP) are behind one card with "Mostrar". Four of twelve on this PC.
+
+Found while testing and fixed: Windows takes the preferences file away for a moment while it is replaced, and a reader then used the copy, one change older. In a test 1868 of 47730 readings before, none after. Nothing was lost by it.
+
+Checked: 217 Rust test runs passed (13, 57 and 147), isolated installer 14 of 14, all window checks, 184 screens without a control out of place. Live, with the consent of the person: the level of the energy saver changed and put back in a resting plan and in the active one, 4 of 4, menu during a change 7 of 7, exit code 0 in three situations. Plan, values and preferences were put back, and the icon was left closed, as it was found.
+
+Not explained: once in 53 clicks on "Ativar" with the final file nothing followed. 48 more under the same conditions did not show it again. The keyboard checks failed twice in ten runs while the PC was in use, and not in the runs after that.
+
+Not verified: the effect of the level and the policy on battery, a processor without HWP (test only), high contrast. Stage 27.13 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.13.exe, SHA-256 638B487E40F9FFFBC5EEE871A5D6A21F37490C2AB17A0C9B6E08A8ADDDB6662F
+- Instalar_Winhance_Rust_Fase27.13.exe, SHA-256 9E44DF2D0CA2A86727EC845BC5B6417627E5D12D68388D509CC16783888E4E9E

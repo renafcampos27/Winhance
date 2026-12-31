@@ -2,6 +2,7 @@
 use crate::automation::Config;
 use crate::editor::Setting;
 use crate::runtime::flyout::Symbol;
+use crate::saver::Saver;
 use crate::{catalog, mode, options, power, preferences::Preferences, system, tweaks};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -47,6 +48,10 @@ pub struct Snapshot {
     pub battery: bool,
     /// The power mode of Windows, where there is one.
     pub mode: Option<mode::Mode>,
+    /// The energy saver of Windows in the plan shown on the page Energia.
+    pub saver: Saver,
+    /// The processor chooses its speed by itself in that plan.
+    pub self_driven: bool,
     pub source: String,
     pub prefs: Preferences,
     pub rules: Result<Config, String>,
@@ -190,10 +195,28 @@ impl Snapshot {
     /// Screens are slow to list, so callers pass the known ones when they can.
     /// The independent readings run side by side.
     pub fn capture(editing: Option<Guid>, screens: Option<Vec<Screen>>) -> Self {
+        let mode = || mode::read(charger(), power::battery_present());
+        Self::gather(editing, screens, mode)
+    }
+    /// For the thread of the window. The power mode is slow to ask, so the known one
+    /// stays. Windows tells when it changes, and then everything is read again.
+    pub fn capture_now(
+        editing: Option<Guid>,
+        screens: Option<Vec<Screen>>,
+        mode: Option<mode::Mode>,
+    ) -> Self {
+        Self::gather(editing, screens, || mode)
+    }
+    fn gather(
+        editing: Option<Guid>,
+        screens: Option<Vec<Screen>>,
+        mode: impl FnOnce() -> Option<mode::Mode>,
+    ) -> Self {
         std::thread::scope(|scope| {
             let tweaks = scope.spawn(tweaks::States::read);
             let screens = scope.spawn(|| screens.unwrap_or_else(read_screens));
             let mut now = Self::power(editing);
+            now.mode = mode();
             now.tweaks = tweaks.join().unwrap_or_default();
             now.screens = screens.join().unwrap_or_default();
             now
@@ -232,7 +255,9 @@ impl Snapshot {
                 .unwrap_or_default(),
             screens: Vec::new(),
             battery,
-            mode: mode::read(charger(), battery),
+            mode: None,
+            saver: editing.map(Saver::read).unwrap_or_default(),
+            self_driven: editing.is_some_and(power::self_driven),
             source: power_source(),
             system: system::read(),
             tweaks: Default::default(),

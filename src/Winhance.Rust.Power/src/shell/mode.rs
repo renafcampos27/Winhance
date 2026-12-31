@@ -52,6 +52,18 @@ pub struct Mode {
     in_use: BTreeMap<&'static str, u32>,
 }
 
+/// Only the chosen mode. Windows takes a fifth of a second to say which one counts,
+/// too long for a window that is opening.
+pub fn chosen(ac: Option<bool>) -> Option<Mode> {
+    Some(Mode {
+        id: overlay::chosen()?,
+        over: overlay::NONE,
+        saver: false,
+        ac: ac?,
+        values: BTreeMap::new(),
+        in_use: BTreeMap::new(),
+    })
+}
 /// None when this Windows has no power mode or the source is not known.
 pub fn read(ac: Option<bool>, battery: bool) -> Option<Mode> {
     let ac = ac?;
