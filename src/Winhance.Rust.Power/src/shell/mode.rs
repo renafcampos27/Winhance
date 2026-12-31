@@ -4,12 +4,10 @@ use crate::editor::Setting;
 use crate::power;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{ERROR_PROC_NOT_FOUND, HWND};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
 use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
-use windows_sys::core::{GUID, w};
-use winhance_power::Guid;
+use winhance_power::overlay;
 
 /// The names are those of the Windows settings.
 pub const CHOICES: [(&str, u128); 3] = [
@@ -44,43 +42,24 @@ static IN_USE: Mutex<BTreeMap<&'static str, u32>> = Mutex::new(BTreeMap::new());
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mode {
     id: u128,
+    /// The mode that counts now. None of its own, so 0, when the plan has no modes.
+    over: u128,
+    /// The energy saver of Windows decides, not the chosen mode.
+    pub saver: bool,
     /// Windows keeps one mode for the charger and one for the battery.
     pub ac: bool,
     values: BTreeMap<&'static str, u32>,
     in_use: BTreeMap<&'static str, u32>,
 }
 
-fn number(id: &GUID) -> u128 {
-    (id.data1 as u128) << 96
-        | (id.data2 as u128) << 80
-        | (id.data3 as u128) << 64
-        | u64::from_be_bytes(id.data4) as u128
-}
-fn function(name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
-    // Older versions of Windows do not have these functions.
-    unsafe {
-        let library = LoadLibraryW(w!("powrprof.dll"));
-        if library.is_null() {
-            return None;
-        }
-        GetProcAddress(library, name.as_ptr())
-    }
-}
-fn current() -> Option<GUID> {
-    type Get = unsafe extern "system" fn(*mut GUID) -> u32;
-    let get = function(b"PowerGetActualOverlayScheme\0")?;
-    let mut id = GUID::from_u128(0);
-    let code = unsafe { std::mem::transmute::<_, Get>(get)(&mut id) };
-    (code == 0).then_some(id)
-}
-
 /// None when this Windows has no power mode or the source is not known.
 pub fn read(ac: Option<bool>, battery: bool) -> Option<Mode> {
     let ac = ac?;
-    let id = number(&current()?);
+    let id = overlay::chosen()?;
+    let over = overlay::effective()?;
     let mut values = BTreeMap::new();
-    if id != 0 {
-        let plan: Guid = format!("{:?}", Text(id)).parse().ok()?;
+    if over != 0 {
+        let plan = overlay::scheme(over);
         for name in WATCHED {
             let entry = crate::catalog::find(name)?;
             if let Some(value) = power::read_setting(plan, entry, battery).and_then(|s| s.side(ac))
@@ -92,20 +71,13 @@ pub fn read(ac: Option<bool>, battery: bool) -> Option<Mode> {
     let in_use = IN_USE.lock().map(|known| known.clone()).unwrap_or_default();
     Some(Mode {
         id,
+        over,
+        saver: overlay::saver(),
         ac,
         values,
         in_use,
     })
 }
-struct Text(u128);
-impl std::fmt::Debug for Text {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let n = format!("{:032x}", self.0);
-        let parts = [&n[..8], &n[8..12], &n[12..16], &n[16..20], &n[20..]];
-        f.write_str(&parts.join("-"))
-    }
-}
-
 impl Mode {
     pub fn choice(&self) -> Option<usize> {
         CHOICES.iter().position(|(_, id)| *id == self.id)
@@ -116,7 +88,7 @@ impl Mode {
     /// Values of the plan that do not count now. Only what Windows itself
     /// reports, and only when it is the value of the mode.
     pub fn replaced(&self, plan: &[Setting]) -> Vec<String> {
-        if self.id == 0 {
+        if self.over == 0 {
             return Vec::new();
         }
         plan.iter()
@@ -134,14 +106,30 @@ impl Mode {
             })
             .collect()
     }
+    /// The values in use that Windows reported until now.
+    pub fn take_reports(&mut self) {
+        if let Ok(known) = IN_USE.lock() {
+            self.in_use = known.clone();
+        }
+    }
+    #[cfg(test)]
+    pub fn pretend_lost(&mut self, saver: bool) {
+        self.pretend(0);
+        self.saver = saver;
+        self.values = [(WATCHED[0], 5)].into();
+        self.in_use = self.values.clone();
+    }
     /// Only for off-screen checks. Nothing is written.
     pub fn pretend(&mut self, index: usize) {
         self.id = CHOICES[index].1;
+        self.over = self.id;
+        self.saver = false;
     }
 }
 
 /// Windows then sends the value in use now and every later one.
 pub fn watch(window: HWND) {
+    overlay::listen();
     for id in WATCHED {
         if let Some(setting) = power::setting_id(id) {
             unsafe {
@@ -165,10 +153,10 @@ pub unsafe fn seen(data: isize) -> bool {
             return false;
         }
         let value = (&raw const (*report).Data).cast::<u32>().read_unaligned();
-        (number(&(*report).PowerSetting), value)
+        (overlay::number(&(*report).PowerSetting), value)
     };
     let same = |name: &&&str| {
-        power::setting_id(name).is_some_and(|setting| number(&setting.windows()) == id)
+        power::setting_id(name).is_some_and(|setting| overlay::number(&setting.windows()) == id)
     };
     let Some(name) = WATCHED.iter().find(same) else {
         return false;
@@ -180,21 +168,7 @@ pub unsafe fn seen(data: isize) -> bool {
 
 /// Changes the mode for the present source, charger or battery, and checks it.
 pub fn set(index: usize) -> Result<(), String> {
-    type Set = unsafe extern "system" fn(GUID) -> u32;
-    let wanted = CHOICES[index].1;
-    let code = match function(b"PowerSetActiveOverlayScheme\0") {
-        Some(set) => unsafe { std::mem::transmute::<_, Set>(set)(GUID::from_u128(wanted)) },
-        None => ERROR_PROC_NOT_FOUND,
-    };
-    if code != 0 {
-        return Err(format!(
-            "O Windows não mudou o modo de energia · Windows {code}"
-        ));
-    }
-    if current().map(|id| number(&id)) != Some(wanted) {
-        return Err("O Windows não manteve o modo de energia.".into());
-    }
-    Ok(())
+    overlay::choose(CHOICES[index].1)
 }
 
 #[cfg(test)]
@@ -214,6 +188,8 @@ mod tests {
         let (min, max) = (WATCHED[0], WATCHED[1]);
         let mut mode = Mode {
             id: CHOICES[2].1,
+            over: CHOICES[2].1,
+            saver: false,
             ac: true,
             values: [(min, 100), (max, 100)].into(),
             in_use: [(min, 100), (max, 100)].into(),
@@ -241,12 +217,7 @@ mod tests {
         assert!(mode.replaced(&[setting(min, 0, 100)]).is_empty());
     }
     #[test]
-    fn identifiers_keep_their_bytes() {
-        for (_, id) in CHOICES {
-            assert_eq!(number(&GUID::from_u128(id)), id);
-            let text = format!("{:?}", Text(id));
-            assert_eq!(number(&text.parse::<Guid>().unwrap().windows()), id);
-        }
+    fn every_watched_value_is_known_to_windows() {
         assert!(WATCHED.iter().all(|id| power::setting_id(id).is_some()));
     }
 }

@@ -630,19 +630,24 @@ fn mode_card(mode: &Mode, data: &Snapshot) -> [Item; 2] {
     let mut controls = Vec::new();
     let mut warning = String::new();
     if let Some((plan, lost)) = lost.filter(|(_, lost)| !lost.is_empty()) {
-        warning = format!(
-            "Este modo está a passar por cima de {}.\n{}",
-            plan.name,
-            lost.join("\n")
-        );
-        controls.push(
+        let who = if mode.saver {
+            "A Poupança de energia do Windows está ligada e passa"
+        } else {
+            "Este modo está a passar"
+        };
+        warning = format!("{who} por cima de {}.\n{}", plan.name, lost.join("\n"));
+        controls.push(if mode.saver {
+            // Another mode would change nothing, so the page does not offer it.
+            Control::button("Abrir no Windows", "\u{E8A7}", Cmd::WindowsPower)
+                .named("Abrir as definições de energia do Windows")
+        } else {
             Control::button("Usar os valores do plano", "", Cmd::Mode(mode::PLAN_VALUES))
                 .primary()
                 .named(format!(
                     "Usar os valores de {}, com o modo de energia Equilibrado",
                     plan.name
-                )),
-        );
+                ))
+        });
     }
     controls.push(
         Control::combo(
@@ -741,7 +746,9 @@ fn system_card(state: &system::State, entry: &'static Entry) -> Card {
 
 fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Snapshot) -> Card {
     let mut pills = Vec::new();
-    let recommended = matches(setting, entry.recommended);
+    let saving = data.plan(plan).is_some_and(|plan| plan.saving);
+    let advised = !(saving && entry.for_performance());
+    let recommended = advised && matches(setting, entry.recommended);
     let default = matches(setting, entry.default);
     if entry.choice {
         pills.push((Tone::Accent, "Preferência"));
@@ -772,6 +779,9 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
             "predefinido",
         ),
     ] {
+        if tone == Tone::Good && !advised {
+            continue;
+        }
         let known = [(setting.ac, wanted[0]), (setting.dc, wanted[1])]
             .iter()
             .all(|(now, wanted)| now.is_none() || wanted.is_some());
@@ -1306,6 +1316,35 @@ mod tests {
         assert!(matches!(build(&app).as_slice(), [Item::Empty(text)] if text.contains("alterada")));
     }
     #[test]
+    fn a_saving_plan_gets_no_advice_for_speed() {
+        let mut data = sample();
+        let plan = data.editing.unwrap();
+        let mut stars = |saving: bool| -> Vec<String> {
+            for plan in &mut data.plans {
+                plan.saving = saving;
+            }
+            let advice = |entry: &Entry, pills: &[(Tone, &str)], controls: &[Control]| {
+                controls.iter().any(|c| c.name.contains("recomendado"))
+                    || pills.contains(&(Tone::Good, "Recomendado")) && entry.for_performance()
+            };
+            data.settings
+                .iter()
+                .filter_map(|setting| {
+                    let entry = catalog::find(setting.id)?;
+                    let card = setting_card(plan, setting, entry, &data);
+                    advice(entry, &card.pills, &card.controls).then(|| entry.id.clone())
+                })
+                .collect()
+        };
+        let (all, few) = (stars(false), stars(true));
+        assert!(all.iter().any(|id| id == "processor-max-state"));
+        assert!(few.iter().any(|id| id == "processor-min-state"));
+        assert!(few.len() < all.len() && few.iter().all(|id| all.contains(id)));
+        for id in &few {
+            assert!(!catalog::find(id).unwrap().for_performance(), "{id}");
+        }
+    }
+    #[test]
     fn every_choice_fits_in_its_list() {
         for (name, most) in tweaks::all()
             .iter()
@@ -1338,6 +1377,32 @@ mod tests {
         assert!(quiet.warning.is_empty() && quiet.controls.len() == 1);
         assert_eq!(quiet.controls[0].cmd, Cmd::PickMode);
         assert_eq!(quiet.controls[0].text, "Equilibrado");
+        // The offer is only made when it can be kept.
+        let active = data.active.unwrap();
+        let plan = data
+            .plans
+            .iter_mut()
+            .find(|plan| plan.id == active)
+            .unwrap();
+        plan.under_mode = vec![Setting {
+            id: "processor-min-state",
+            title: "Mínimo",
+            ac: Some(0),
+            dc: Some(0),
+            modes: vec![],
+        }];
+        for saver in [false, true] {
+            data.mode.as_mut().unwrap().pretend_lost(saver);
+            let card = card(&data).unwrap();
+            assert!(card.warning.contains("o plano tem 0%, em uso está 5%"));
+            assert_eq!(
+                card.warning.contains("Poupança de energia do Windows"),
+                saver
+            );
+            let has = |cmd: Cmd| card.controls.iter().any(|c| c.cmd == cmd);
+            assert_eq!(has(Cmd::Mode(mode::PLAN_VALUES)), !saver);
+            assert_eq!(has(Cmd::WindowsPower), saver);
+        }
     }
     #[test]
     fn a_plan_that_windows_changed_says_which_way_the_repair_goes() {

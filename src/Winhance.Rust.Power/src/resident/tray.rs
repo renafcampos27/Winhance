@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::{GUID, w};
+use winhance_power::overlay::Over;
 
 const WINDOW_CLASS: *const u16 = w!("WinhanceRustResidentV1");
 const ICON_MESSAGE: u32 = WM_APP + 1;
@@ -60,6 +61,8 @@ pub enum Selection {
     Close,
     Open,
     Plan(String),
+    /// The values of the plan instead of those of the power mode of Windows.
+    PlanValues,
     PauseHour,
     Pause,
     Resume,
@@ -245,7 +248,13 @@ impl Tray {
         }
     }
 
-    pub fn show_menu(&self, plans: &[Plan], pt: bool, automation: Automation) -> Selection {
+    pub fn show_menu(
+        &self,
+        plans: &[Plan],
+        pt: bool,
+        automation: Automation,
+        over: Over,
+    ) -> Selection {
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return Selection::None;
@@ -282,6 +291,22 @@ impl Tray {
                 flags |= MF_GRAYED;
             }
             append(menu, flags, index + 100, &plan.label);
+        }
+        if over != Over::Nothing {
+            append(menu, MF_SEPARATOR, 0, "");
+        }
+        match over {
+            Over::Nothing => {}
+            Over::Mode => {
+                let text = "O modo do Windows está a anular o plano";
+                append(menu, MF_GRAYED, 0, text);
+                append(menu, 0, 6, "Usar os valores do plano");
+            }
+            // Only Windows can turn its energy saver off, so there is no offer.
+            Over::Saver => {
+                let text = "A Poupança de energia do Windows está a anular o plano";
+                append(menu, MF_GRAYED, 0, text);
+            }
         }
         append(menu, MF_SEPARATOR, 0, "");
         if automation != Automation::Off {
@@ -336,6 +361,7 @@ impl Tray {
             3 => Selection::PauseHour,
             4 => Selection::Pause,
             5 => Selection::Resume,
+            6 => Selection::PlanValues,
             100..=102 => plans
                 .get((clicked - 100) as usize)
                 .filter(|p| p.installed)

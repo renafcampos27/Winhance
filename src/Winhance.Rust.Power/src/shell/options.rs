@@ -198,7 +198,21 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.27.11";
+pub const VERSION: &str = "26.06.12.27.12";
+#[test]
+fn the_file_carries_the_same_version_in_words_and_numbers() {
+    let resource = include_str!("preview.rc");
+    let parts: Vec<&str> = VERSION.split('.').collect();
+    let number = |n: usize| parts[n].parse::<u32>().unwrap();
+    let last = number(3) * 100 + number(4);
+    let numbers = format!("{},{},{},{last}", number(0), number(1), number(2));
+    assert!(
+        resource.contains(&format!("FILEVERSION {numbers}")),
+        "{numbers}"
+    );
+    assert!(resource.contains(&format!("PRODUCTVERSION {numbers}")));
+    assert_eq!(resource.matches(&format!("\"{VERSION}\"")).count(), 2);
+}
 pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {

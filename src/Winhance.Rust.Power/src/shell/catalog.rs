@@ -66,6 +66,18 @@ impl Entry {
                 "system-cooling-policy" | "power-throttling"
             )
     }
+    /// The original advice for this entry spends energy for speed, at least with
+    /// the charger. That is no advice for a plan that saves energy.
+    pub fn for_performance(&self) -> bool {
+        (self.processor() && self.id != "processor-min-state")
+            || self.recommended[0] != self.recommended[1]
+            || self.id.contains("graphics")
+            || self.id.contains("powerplay")
+            || matches!(
+                self.id.as_str(),
+                "multimedia-video-playback-quality-bias" | "multimedia-when-playing-video"
+            )
+    }
     /// Both pages have a few readable parts instead of the many original groups,
     /// most of which had a single card.
     pub fn section(&self) -> &'static str {

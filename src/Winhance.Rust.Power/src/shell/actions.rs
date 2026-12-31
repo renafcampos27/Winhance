@@ -13,9 +13,10 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
-use winhance_power::Guid;
+use winhance_power::{Guid, overlay};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -27,6 +28,8 @@ pub enum Cmd {
     Refresh,
     /// Another process changed something. The flag also reads the screens again.
     Sync(bool),
+    /// The reading that followed is ready.
+    Fresh,
     CloseNotice,
     /// Puts back what the last change of an option changed.
     Undo,
@@ -35,6 +38,8 @@ pub enum Cmd {
     PickMode,
     /// The power mode of Windows, by its place in the list.
     Mode(usize),
+    /// The energy page of the Windows settings.
+    WindowsPower,
     /// Windows reports other processor values in use.
     ModeSeen,
     Activate(Guid),
@@ -113,6 +118,7 @@ impl Cmd {
                 | Self::Search
                 | Self::Refresh
                 | Self::Sync(_)
+                | Self::Fresh
                 | Self::CloseNotice
                 | Self::JobDone
                 | Self::ModeSeen
@@ -267,7 +273,7 @@ fn job_done() -> Result<Outcome, String> {
     with(|app| app.job = None);
     let result = match result {
         Ok((result, data)) => {
-            with(|app| (app.data, app.read) = (data, Instant::now()));
+            show(data);
             // Another plan was opened for editing in the meantime.
             if edited_apart() != other {
                 with(|app| app.data.editing = other);
@@ -305,7 +311,10 @@ pub fn failures() -> u32 {
 pub fn post(cmd: Cmd, anchor: HWND) {
     let next = (cmd, anchor as usize);
     // Fast typing and repeated news only need the last state once.
-    let repeats = matches!(next.0, Cmd::Search | Cmd::Sync(_) | Cmd::AppNews);
+    let repeats = matches!(
+        next.0,
+        Cmd::Search | Cmd::Sync(_) | Cmd::Fresh | Cmd::ModeSeen | Cmd::AppNews
+    );
     if repeats && QUEUE.with_borrow(|q| q.back() == Some(&next)) {
         return;
     }
@@ -322,7 +331,7 @@ pub fn drain(main: HWND) {
     while let Some((cmd, anchor)) = QUEUE.with_borrow_mut(VecDeque::pop_front) {
         let from_outside = matches!(
             cmd,
-            Cmd::Sync(_) | Cmd::ModeSeen | Cmd::JobDone | Cmd::AppNews
+            Cmd::Sync(_) | Cmd::Fresh | Cmd::ModeSeen | Cmd::JobDone | Cmd::AppNews
         );
         // Building the page again between press and release would lose the click.
         if from_outside && unsafe { IsChild(main, GetCapture()) } != 0 {
@@ -351,6 +360,8 @@ pub fn drain(main: HWND) {
 
 /// Off-screen checks see the window after a change without changing Windows.
 fn simulate(main: HWND, cmd: &Cmd) {
+    // A reading on its way would show the real state again.
+    LATER.set(None);
     if let Cmd::Tweak(id, state) = cmd {
         let undo = with(|app| {
             let plan = app.data.tweaks.plan(id, *state);
@@ -391,7 +402,7 @@ fn simulate(main: HWND, cmd: &Cmd) {
         with(|app| {
             let mut config = keys::Config::read(&app.data.prefs.data);
             match cmd {
-                Cmd::KeysAll(true) => config.keys = keys::Config::suggestion(),
+                Cmd::KeysAll(true) => config.keys = keys::Config::suggestion_beside(&config.keys),
                 Cmd::KeysAll(false) => config.keys = Default::default(),
                 _ => config.enabled = !config.enabled,
             }
@@ -416,8 +427,82 @@ fn edited_apart() -> Option<Guid> {
 pub fn capture(fresh_screens: bool) {
     let editing = edited_apart();
     let screens = with(|app| (!fresh_screens).then(|| std::mem::take(&mut app.data.screens)));
-    let data = Snapshot::capture(editing, screens);
+    show(Snapshot::capture(editing, screens));
+}
+/// What was read before this moment is old now.
+fn show(mut data: Snapshot) {
+    TURN.set(TURN.get() + 1);
+    // These two come by themselves and can be newer than the reading.
+    data.source = crate::model::power_source();
+    if let Some(mode) = &mut data.mode {
+        mode.take_reports();
+    }
     with(|app| (app.data, app.read) = (data, Instant::now()));
+}
+/// The same without holding the window. With a busy PC it can take a second.
+fn capture_later(main: HWND, fresh_screens: bool) {
+    if let Some(waiting) = LATER.get() {
+        // One more after this one, because it may have missed the news.
+        LATER.set(Some(Later {
+            again: Some(fresh_screens || waiting.again == Some(true)),
+            ..waiting
+        }));
+        return;
+    }
+    let editing = edited_apart();
+    let screens = with(|app| {
+        // Coming back to the window meanwhile starts no second reading.
+        app.read = Instant::now();
+        (!fresh_screens).then(|| app.data.screens.clone())
+    });
+    LATER.set(Some(Later {
+        turn: TURN.get(),
+        screens: fresh_screens,
+        again: None,
+    }));
+    let window = main as usize;
+    let thread = std::thread::Builder::new().spawn(move || {
+        let data = Snapshot::capture(editing, screens);
+        if let Ok(mut ready) = FRESH.lock() {
+            *ready = Some(data);
+        }
+        unsafe { PostMessageW(window as HWND, WM_APP + 23, 0, 0) };
+    });
+    if thread.is_err() {
+        LATER.set(None);
+        capture(fresh_screens);
+    }
+}
+/// Shows what was read, unless something changed in the window meanwhile.
+fn fresh(main: HWND) {
+    let data = FRESH.lock().ok().and_then(|mut ready| ready.take());
+    let (Some(data), Some(later)) = (data, LATER.take()) else {
+        return;
+    };
+    // The work on the other thread reads everything itself when it ends.
+    if with(|app| app.job.is_some()) {
+        return;
+    }
+    if later.turn != TURN.get() {
+        return capture_later(main, later.screens || later.again == Some(true));
+    }
+    show(data);
+    if let Some(screens) = later.again {
+        capture_later(main, screens);
+    }
+}
+#[derive(Clone, Copy)]
+struct Later {
+    turn: u32,
+    screens: bool,
+    /// More news came while reading. True when the screens changed too.
+    again: Option<bool>,
+}
+static FRESH: Mutex<Option<Snapshot>> = Mutex::new(None);
+thread_local! {
+    /// Counts what the window showed or changed by itself.
+    static TURN: Cell<u32> = const { Cell::new(0) };
+    static LATER: Cell<Option<Later>> = const { Cell::new(None) };
 }
 
 fn run(main: HWND, cmd: Cmd, anchor: HWND) {
@@ -425,7 +510,7 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
     let keep = !matches!(cmd, Cmd::Go(_) | Cmd::Edit(_) | Cmd::Search | Cmd::Tab(_));
     let quiet = matches!(
         cmd,
-        Cmd::Sync(_)
+        Cmd::Fresh
             | Cmd::Search
             | Cmd::AppNews
             | Cmd::Tab(_)
@@ -433,7 +518,15 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             | Cmd::ModeSeen
             | Cmd::Undo
     );
-    let sync = matches!(cmd, Cmd::Sync(_));
+    if let Cmd::Sync(screens) = cmd {
+        // The page is built again when there is something new.
+        return capture_later(main, screens);
+    }
+    if cmd == Cmd::ModeSeen {
+        // The reports come while Windows changes the plan and answers slowly.
+        return capture_later(main, false);
+    }
+    let sync = cmd == Cmd::Fresh;
     let active = with(|app| app.data.active);
     // The note about running work stays until the work ends.
     let ends = cmd == Cmd::JobDone;
@@ -466,7 +559,8 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
             notice(Tone::Good, format!("Simulado: {}", name_of(plan)));
         }
         Ok(Outcome::Changed(text, undo)) => {
-            read(false);
+            // The new states are shown already. The rest follows by itself.
+            capture_later(main, false);
             notice(Tone::Good, text);
             with(|app| app.undo = undo);
         }
@@ -502,6 +596,15 @@ fn notice(tone: Tone, text: String) {
             app.undo.clear();
         });
     }
+}
+
+/// Shows the states that Windows confirmed after a change.
+fn take_states(change: &tweaks::Done) {
+    TURN.set(TURN.get() + 1);
+    with(|app| {
+        app.explorer |= change.explorer;
+        app.data.tweaks = change.now.clone();
+    });
 }
 
 fn plan_names() -> Vec<(Guid, String)> {
@@ -634,6 +737,16 @@ fn change_mode(main: HWND, index: usize) -> Result<Outcome, String> {
                 )
             })?;
         }
+        // The plan may not use modes, or the energy saver may decide.
+        let over = overlay::effective().unwrap_or(overlay::NONE);
+        if over != overlay::NONE && overlay::saver() {
+            return Ok(Outcome::Done(format!(
+                "Modo de energia: {name}. Só conta quando a Poupança de energia do Windows se desligar."
+            )));
+        }
+        if index == mode::PLAN_VALUES && over != overlay::NONE {
+            return Err("O modo mudou, mas o Windows continua a passar por cima do plano.".into());
+        }
         Ok(Outcome::Done(format!("Modo de energia: {name}.")))
     })
 }
@@ -734,7 +847,7 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
                 return Ok(Outcome::Nothing);
             }
             let change = tweaks::change(main, id, state)?;
-            with(|app| app.explorer |= change.explorer);
+            take_states(&change);
             return Ok(Outcome::Changed(change.text, change.undo));
         }
         Cmd::Undo => {
@@ -748,8 +861,8 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
                 return Ok(Outcome::Nothing);
             }
             let change = tweaks::undo(main, &back)?;
-            with(|app| app.explorer |= change.explorer);
-            return done(&change.text);
+            take_states(&change);
+            return Ok(Outcome::Changed(change.text, Vec::new()));
         }
         Cmd::JobDone => return job_done(),
         Cmd::PickMode => {
@@ -766,13 +879,11 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             }
         }
         Cmd::Mode(index) => return change_mode(main, index),
-        Cmd::ModeSeen => {
-            // During a change of plan the reports come before the new plan is read.
-            if winhance_power::active_scheme().ok() == with(|app| app.data.active) {
-                let mode = crate::model::read_mode();
-                with(|app| app.data.mode = mode);
-            }
+        Cmd::WindowsPower => {
+            options::open_target(main, "ms-settings:batterysaver")?;
+            return Ok(Outcome::Nothing);
         }
+        Cmd::ModeSeen => capture_later(main, false),
         Cmd::PickTweak(id) => {
             let tweak = tweaks::find(id).ok_or("Opção desconhecida")?;
             let now = with(|app| app.data.tweaks.get(id));
@@ -827,9 +938,8 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::AppNews => app_news(),
         Cmd::Edit(plan) => {
             let screens = with(|app| std::mem::take(&mut app.data.screens));
-            let data = Snapshot::capture(Some(plan), Some(screens));
+            show(Snapshot::capture(Some(plan), Some(screens)));
             with(|app| {
-                app.data = data;
                 if !app.page.per_plan() {
                     app.page = Page::Energy;
                 }
@@ -849,7 +959,8 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             }
             notice(Tone::Good, "Valores lidos novamente do Windows.".into());
         }
-        Cmd::Sync(screens) => capture(screens),
+        Cmd::Sync(screens) => capture_later(main, screens),
+        Cmd::Fresh => fresh(main),
         Cmd::CloseNotice => {}
         Cmd::Invalid(max) => {
             return Err(format!(
@@ -979,7 +1090,7 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::KeysAll(suggested) => {
             let now = with(|app| keys::Config::read(&app.data.prefs.data)).keys;
             let text = if suggested {
-                "Usar a disposição de portátil? Substitui as escolhas que tem agora."
+                "Usar a disposição de portátil? Substitui as escolhas que tem agora. A tecla que muda de plano fica como está."
             } else {
                 "Repor todas as teclas originais? As escolhas que tem agora são apagadas."
             };
@@ -989,7 +1100,7 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
             save_keys(|config| {
                 config.keys = if suggested {
                     config.enabled = true;
-                    keys::Config::suggestion()
+                    keys::Config::suggestion_beside(&config.keys)
                 } else {
                     Default::default()
                 };

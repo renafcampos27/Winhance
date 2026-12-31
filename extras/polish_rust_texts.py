@@ -90,6 +90,8 @@ CHOICES = {
     ("taskbar-multi-display-apps", "Barra de tarefas principal e barra de tarefas onde a janela está aberta"): "Na principal e onde a janela está",
     ("taskbar-multi-display-apps", "Barra de tarefas onde a janela está aberta"): "Só onde a janela está aberta",
 }
+# The same registry value as "show-thumbnails", with the opposite meaning.
+REPEATED = ("explorer-customization-show-thumbnails",)
 # Less protection is a choice of the person, never advice.
 NOT_ADVISED = ("security-uac-level", "security-smart-app-control", "privacy-lock-screen")
 WARNINGS = {
@@ -162,7 +164,7 @@ def polish(check=False):
     def load(name):
         return json.loads((SHELL / name).read_text("utf-8"))
 
-    tweaks = load("tweaks.json")
+    tweaks = [row for row in load("tweaks.json") if row["id"] not in REPEATED]
     for row in tweaks:
         row["title"], row["group"] = fix(row["title"], True), fix(row["group"], True)
         row["detail"] = fix(row["detail"], False)

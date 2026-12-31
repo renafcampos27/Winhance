@@ -29,6 +29,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use windows_sys::Win32::System::Threading::{
     INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
+use winhance_power::overlay::{self, Over};
 use winhance_power::{Guid, active_scheme, visit_plans};
 
 // Kept apart from the small display timer IDs and the audit IDs near usize::MAX.
@@ -46,6 +47,8 @@ pub(crate) enum Work {
     Refresh(String),
     Audit(String, bool, u64),
     Automate(String, String),
+    /// Turns off the power mode of Windows that lies over this plan.
+    PlanValues(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -225,6 +228,14 @@ struct Automation {
     before_sleep: Option<Guid>,
 }
 
+/// Whether Windows uses other processor values than those of the active plan.
+fn over_plan() -> bool {
+    active_scheme().is_ok_and(|plan| {
+        power_source()
+            .0
+            .is_some_and(|ac| overlay::replaces(plan, ac))
+    })
+}
 fn power_source() -> (Option<bool>, Option<u8>) {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
@@ -241,6 +252,7 @@ fn power_source() -> (Option<bool>, Option<u8>) {
 }
 
 const PLAN_ACTIVE: &str = "Plano de energia ativo";
+const PLAN_CHANGING: &str = "A mudar o plano de energia…";
 const KEY_SELECTION: &str = "escolhido com uma tecla";
 const MENU_SELECTION: &str = "escolhido no ícone";
 
@@ -447,18 +459,13 @@ impl Resident {
         self.screen_hold.start(Instant::now());
         self.key_said = false;
         if self.key_goal.is_none() || self.key_list.is_empty() {
-            let plans = self.key_plans().into_iter();
-            self.key_list = plans
-                .map(|p| (symbol(&p.guid), p))
-                .map(|(s, p)| (p, s))
-                .collect();
+            self.list_plans();
         }
         let plans = &self.key_list;
         let from = heading(plans.iter().map(|(plan, _)| plan), self.key_goal.as_deref());
         if let Some(next) = cycle_target(plans.len(), from, 1) {
             let (plan, symbol) = &plans[next];
-            self.flyout
-                .say(*symbol, &plan.label, "A mudar o plano de energia…", true);
+            self.flyout.say(*symbol, &plan.label, PLAN_CHANGING, true);
             self.key_goal = Some(plan.guid.clone());
         }
         self.next_plan(1);
@@ -506,16 +513,25 @@ impl Resident {
         self.pending_steps > 0 || self.pending_plan.is_some()
     }
 
+    /// The plans with their symbols, for the messages.
+    fn list_plans(&mut self) {
+        let plans = self.key_plans().into_iter();
+        self.key_list = plans
+            .map(|p| (symbol(&p.guid), p))
+            .map(|(s, p)| (p, s))
+            .collect();
+    }
+
     /// A plan of the icon menu. It is final, so it replaces what still waits.
     fn pick_plan(&mut self, guid: String) {
+        let plan = guid.parse().map_or(guid.clone(), history::plan_name);
+        self.flyout.say(symbol(&guid), &plan, PLAN_CHANGING, true);
+        self.list_plans();
+        self.key_goal = Some(guid.clone());
+        self.key_said = self.busy;
         if !self.busy {
             return self.start_operation(Work::Select(guid, MENU_SELECTION));
         }
-        let plan = guid.parse().map_or(guid.clone(), history::plan_name);
-        let text = "A mudar o plano de energia…";
-        self.flyout.say(symbol(&guid), &plan, text, true);
-        self.key_goal = Some(guid.clone());
-        self.key_said = true;
         self.pending_steps = 0;
         self.pending_plan = Some(guid);
         // A change that is running does not have to finish its plan.
@@ -709,6 +725,15 @@ impl Resident {
                     power::automate(&path, plan, cause).map(|()| WorkStatus::Done)
                 }
                 Work::Logon => power::logon(&path).map(|()| WorkStatus::Done),
+                Work::PlanValues(plan) => overlay::choose(overlay::NONE).and_then(|()| {
+                    // Windows writes its own processor values in the plan right after.
+                    std::thread::sleep(Duration::from_millis(400));
+                    power::audit_scoped(&path, plan, false, minima_only)?;
+                    if over_plan() {
+                        return Err("O Windows continua a passar por cima do plano.".into());
+                    }
+                    Ok(WorkStatus::Done)
+                }),
                 Work::Select(guid, cause) => power::select(&path, guid, cause).map(|finished| {
                     if finished {
                         WorkStatus::Done
@@ -853,6 +878,7 @@ impl Resident {
         match event {
             Event::Ready => {
                 self.ready = true;
+                overlay::follow();
                 self.cycle.active = Self::current();
                 if self.logon {
                     self.start_operation(Work::Logon);
@@ -919,6 +945,7 @@ impl Resident {
             }
             Event::CpuChanged if self.ready && self.native => self.guard.dirty = true,
             Event::PowerChanged(ac) if self.ready => {
+                overlay::look_again();
                 self.confirm_key();
                 self.evaluate_in(1500);
                 let changed = source_changed(&mut self.ac_line, ac);
@@ -1021,6 +1048,25 @@ impl Resident {
                         };
                         self.tray.schedule(5000);
                     }
+                    Work::PlanValues(plan) => {
+                        match &result {
+                            Ok(_) => {
+                                let name = plan.parse().map_or(plan.clone(), history::plan_name);
+                                let text = "A usar os valores do plano";
+                                self.flyout.say(symbol(&plan), &name, text, false);
+                                overlay::look_again();
+                                history::record(&format!(
+                                    "{name}: o modo de energia do Windows deixou de anular o plano"
+                                ));
+                            }
+                            Err(error) => {
+                                history::record(&format!("Falha no modo de energia · {error}"));
+                                self.tray.notify("Winhance · Energia", error);
+                            }
+                        }
+                        self.schedule_cpu(Self::current(), false, 3000);
+                        notify_editor(WM_APP + 17);
+                    }
                     Work::Automate(plan, _) => {
                         self.schedule_cpu(Self::current(), false, 6000);
                         self.automated(&plan, &result);
@@ -1114,13 +1160,26 @@ impl Resident {
                     (_, None) => tray::Automation::Running,
                     _ => tray::Automation::Paused,
                 };
-                match self.tray.show_menu(&plans, pt, automation) {
+                // Said only while nothing else is changing the plan.
+                let over = if self.busy || !self.native {
+                    Over::Nothing
+                } else {
+                    overlay::over()
+                };
+                // For the next time, should Windows have changed something in silence.
+                overlay::look_again();
+                match self.tray.show_menu(&plans, pt, automation, over) {
                     tray::Selection::PauseHour => self.pause(Some(PAUSE)),
                     tray::Selection::Pause => self.pause(None),
                     tray::Selection::Resume => self.unpause(),
                     tray::Selection::Open => self.exit_action = Some(ExitAction::Open),
                     tray::Selection::Close => self.exit_action = Some(ExitAction::Close),
                     tray::Selection::Plan(guid) => self.pick_plan(guid),
+                    tray::Selection::PlanValues => {
+                        if let Some(plan) = Self::current().filter(|_| !self.busy) {
+                            self.start_operation(Work::PlanValues(plan));
+                        }
+                    }
                     tray::Selection::None => {}
                 }
             }

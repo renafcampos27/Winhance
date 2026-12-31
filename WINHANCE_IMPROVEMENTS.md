@@ -753,3 +753,23 @@ Not verified: battery power, Anular with real options (the test uses its own par
 Copies in Downloads
 - Winhance_Rust_Fase27.11.exe, SHA-256 9FBB6B0BD12C5599EF523BFA2C2D8BA4F2280F519F549A6D60E09470CB2DAF45
 - Instalar_Winhance_Rust_Fase27.11.exe, SHA-256 9ECCE278C862FA9FBEA4FF93C61CC86ECCE169FA08DC8F8821ADBB2C2B139C9A
+
+### Rust stage 27.12 · Reading without waiting, a history that survives, the energy saver of Windows · 31 December 2026
+
+The person chose these five points.
+
+- **The window reads on another thread** when something changes elsewhere, when the person comes back to it and after an option changes. Longest wait for an answer in turns with 27.11: 69 to 94 milliseconds before, 1 to 3 after. With an open window and the plan key on a busy PC: 0.56 seconds before the last correction, at most 0.03 after. A reading that is older than a change made meanwhile is thrown away and done again.
+- **The histories survive a power loss.** On 30 December the PC stopped without shutting down and 93 empty bytes took the place of the last line. Each line now goes to the disk at once, a rewritten file replaces the old one only when it is complete, and empty bytes are removed at the first line of each start. With the real file: 93 before, none after, and none of the 1357 other lines lost.
+- **The menu of the icon** shows the same message as the plan key. When Windows uses other processor values than those of the plan, the menu says so and offers "Usar os valores do plano".
+- **A plan that saves energy** gets no advice for speed. Of nine stars on the page Processador for Poupança none is left.
+- **Three corrections:** the suggested keys leave the key alone that changes the plan, the thumbnails are one option instead of two opposite ones, and the file carries its number in both forms (27.11 still said 2710).
+
+Found while testing and fixed: with **the energy saver of Windows** on, it decides the mode, whatever is chosen, on battery and with the charger. 27.11 offered a button there that said it was done and changed nothing. The page and the menu now name the energy saver and make no offer that cannot be kept. The first version of the menu asked Windows before opening and took 0.2 to 0.5 seconds. The answer is now kept ready and the menu opens in 0.02 to 0.03 while the PC is at rest, as in 27.11.
+
+Checked: 213 Rust test runs passed (12, 57 and 144), isolated installer 14 of 14. Live, with the consent of the person: the menu told the truth about the three plans, messages and an open window 9 of 9, menu during a change 7 of 7, "ativo" right 12 of 12 times, exit code 0 in three situations. "Ativar" in turns with 27.11: 12 of 12 each, the same times. Windows itself writes its processor values again several times in the first seconds of Poupança. The app put them back each time, once only after 13 seconds. 27.11 does the same. Plan, mode and preferences were put back as they were.
+
+Not verified: the offer in the menu with the energy saver off (the same change was tested in the window in 27.11), a real power loss, high contrast. Stage 27.12 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.12.exe, SHA-256 B026BEAA71342B6C972FFDEA5A326FEE7EF9946D99430BE1086ACC70EEA09AD6
+- Instalar_Winhance_Rust_Fase27.12.exe, SHA-256 7D513FA4ED38F63D6963BDD0ADC8D9584C5AA1F54CBA524BD6401B6CF2CC5BDB

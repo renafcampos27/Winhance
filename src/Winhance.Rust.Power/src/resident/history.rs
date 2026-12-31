@@ -1,10 +1,11 @@
 use crate::preferences::{Preferences, reject_reparse_point};
 use crate::tray::known_folder;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -57,18 +58,62 @@ pub fn corrected(plan: Guid) {
     let name = plan_name(plan);
     let _ = energy_log().and_then(|path| {
         let _turn = Turn::take();
+        mend_once(&path)?;
         let text = fs::read_to_string(&path).unwrap_or_default();
         let stamp = stamp();
         let (rest, count) = without_tally(&text, &stamp[..11], &name);
         if count > 0 {
             reject_reparse_point(&path)?;
-            let fresh = path.with_extension("new.txt");
-            reject_reparse_point(&fresh)?;
-            fs::write(&fresh, rest)?;
-            fs::rename(&fresh, &path)?;
+            replace(&path, rest.as_bytes())?;
         }
         write_line(&path, ENERGY, &tally(&name, count + 1))
     });
+}
+
+/// The old file stays whole until the new one is on the disk.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    reject_reparse_point(path)?;
+    let fresh = path.with_extension("new.txt");
+    reject_reparse_point(&fresh)?;
+    let mut file = File::create(&fresh)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&fresh, path)
+}
+/// When the PC loses power, Windows can leave empty bytes where the last lines
+/// should be. They go, so that the next line starts on its own. That can only
+/// have happened before this program started, so one look is enough.
+fn mend_once(path: &Path) -> io::Result<()> {
+    static SEEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    let new = SEEN.lock().is_ok_and(|mut seen| {
+        let new = !seen.iter().any(|known| known == path);
+        if new {
+            seen.push(path.into());
+        }
+        new
+    });
+    if new { mend(path) } else { Ok(()) }
+}
+fn mend(path: &Path) -> io::Result<()> {
+    let old = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        old => old?,
+    };
+    if !old.contains(&0) {
+        return Ok(());
+    }
+    let mut whole: Vec<u8> = Vec::with_capacity(old.len());
+    for part in old.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        if whole.last().is_some_and(|byte| *byte != b'\n') {
+            whole.extend(b"\r\n");
+        }
+        whole.extend(part);
+    }
+    if whole.last().is_some_and(|byte| *byte != b'\n') && old.ends_with(&[0]) {
+        whole.extend(b"\r\n");
+    }
+    replace(path, &whole)
 }
 
 const TALLY: &str = ": valores do processador repostos ";
@@ -134,6 +179,8 @@ pub fn option(text: &str) {
 
 fn append(path: &Path, heading: &str, text: &str) -> io::Result<()> {
     let _turn = Turn::take();
+    // A line more matters more than a clean file.
+    let _ = mend_once(path);
     write_line(path, heading, text)
 }
 fn write_line(path: &Path, heading: &str, text: &str) -> io::Result<()> {
@@ -155,7 +202,8 @@ fn write_line(path: &Path, heading: &str, text: &str) -> io::Result<()> {
     }
     // One write per line keeps the editor and the tray from mixing entries.
     let text = text.replace(['\r', '\n'], " ");
-    file.write_all(format!("{} {text}\r\n", stamp()).as_bytes())
+    file.write_all(format!("{} {text}\r\n", stamp()).as_bytes())?;
+    file.sync_data()
 }
 /// Such as 2026-12-29.
 pub fn today() -> String {
@@ -220,12 +268,51 @@ fn energy_log_appends_and_rotates() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn empty_bytes_after_a_power_loss_do_not_reach_the_next_line() {
+    let dir = std::env::temp_dir().join(format!(
+        "winhance-mend-{}-{}",
+        std::process::id(),
+        module_path!().replace("::", "-")
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("EnergyHistory.txt");
+    mend(&path).unwrap();
+    assert!(!path.exists(), "a missing file stays missing");
+    for (broken, whole) in [
+        // As on 30 December 2026: the last line is lost.
+        ("a\r\nb\r\n\0\0\0\0", "a\r\nb\r\n"),
+        // An older version wrote on after it.
+        ("a\r\n\0\0\0[c\r\n", "a\r\n[c\r\n"),
+        // Only a part of the line arrived.
+        ("a\r\n[b\0\0", "a\r\n[b\r\n"),
+        ("\0\0\0", ""),
+        ("a\r\nb\r\n", "a\r\nb\r\n"),
+    ] {
+        fs::write(&path, broken).unwrap();
+        mend(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), whole, "{broken:?}");
+    }
+    let other = dir.join("OptionsHistory.txt");
+    fs::write(&other, "\u{feff}T\r\n\r\n[um\r\n\0\0").unwrap();
+    append(&other, "T", "dois").unwrap();
+    let text = fs::read_to_string(&other).unwrap();
+    assert!(
+        text.ends_with("] dois\r\n") && !text.contains('\0'),
+        "{text:?}"
+    );
+    assert!(text.contains("[um\r\n["));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn append_change(prefs: &Preferences, before: Guid, after: Guid) -> io::Result<()> {
     let dir = known_folder(&FOLDERID_ProgramData)?.join("Winhance");
     reject_reparse_point(&dir)?;
     fs::create_dir_all(&dir)?;
     let path = dir.join("ChangeHistory.txt");
     reject_reparse_point(&path)?;
+    let _turn = Turn::take();
+    let _ = mend_once(&path);
     let pt = prefs.data["Language"]
         .as_str()
         .is_some_and(|language| language.starts_with("pt"));

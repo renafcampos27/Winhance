@@ -1015,6 +1015,8 @@ pub struct Done {
     pub text: String,
     /// Folder windows and the taskbar show the change only after a restart.
     pub explorer: bool,
+    /// Every state after the change, as Windows has it.
+    pub now: States,
     /// What the person still has to do to see the change.
     pub wait: &'static str,
     /// The states before, for a way back. Empty when one of them is not known.
@@ -1168,6 +1170,7 @@ fn carry_out(
         explorer,
         wait,
         undo: way_back(before, &plan),
+        now: after,
     })
 }
 
@@ -1397,7 +1400,7 @@ mod tests {
                 assert!(*state < other.states.len());
             }
         }
-        assert_eq!(ids.len(), 364);
+        assert_eq!(ids.len(), 363);
     }
 
     /// Runs the real registry code for every option and state below a test key.

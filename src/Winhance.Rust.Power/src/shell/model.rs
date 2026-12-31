@@ -20,6 +20,8 @@ pub struct Plan {
     pub has_profile: bool,
     pub rates: Vec<(String, u32)>,
     pub symbol: Symbol,
+    /// Windows sees it as a plan that saves energy.
+    pub saving: bool,
     /// Values that the power mode of Windows can replace.
     pub under_mode: Vec<Setting>,
 }
@@ -93,6 +95,7 @@ fn read_plan(id: Guid, name: String, prefs: &Preferences, battery: bool) -> Plan
         has_profile: !saved.is_empty(),
         rates: options::saved_rates(prefs, id),
         symbol: Symbol::of_plan(power::personality(id)),
+        saving: power::personality(id) == Some(0),
         under_mode: vec![],
     };
     for entry in catalog::per_plan().filter(|entry| entry.processor()) {
@@ -156,9 +159,6 @@ pub fn charger() -> Option<bool> {
         0 => Some(false),
         _ => None,
     }
-}
-pub fn read_mode() -> Option<mode::Mode> {
-    mode::read(charger(), power::battery_present())
 }
 /// Whether Windows has other processor values than those saved for the plan.
 pub fn drifted(plan: Guid) -> bool {

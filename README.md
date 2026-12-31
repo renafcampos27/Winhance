@@ -17,7 +17,7 @@
 
 This branch holds the source code. Ready-to-run files:
 
-- **Winhance Energia** (native Rust preview: power, function keys, privacy, performance, updates, customization and apps): [`instaladores/Instalar_Winhance_Rust_Fase27.11.exe`](instaladores/Instalar_Winhance_Rust_Fase27.11.exe)
+- **Winhance Energia** (native Rust preview: power, function keys, privacy, performance, updates, customization and apps): [`instaladores/Instalar_Winhance_Rust_Fase27.12.exe`](instaladores/Instalar_Winhance_Rust_Fase27.12.exe)
 - **Full Winhance** (compiled C# app, uploaded 2026-10-31): branch [`programa-compilado`](https://github.com/renafcampos27/Winhance/tree/programa-compilado)
 
 In Windows, the standard installation is listed as **Winhance (renafcampos27)**.

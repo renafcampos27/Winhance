@@ -3,6 +3,7 @@
 mod apps;
 pub mod display;
 mod inventory;
+pub mod overlay;
 pub mod panel;
 mod queries;
 mod registry;

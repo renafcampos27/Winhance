@@ -175,6 +175,16 @@ impl Config {
         json!({"Enabled": self.enabled, "Keys": keys})
     }
     /// The usual layout of a laptop.
+    /// The suggestion, but a key that already changes the plan keeps doing it.
+    pub fn suggestion_beside(now: &[Option<Action>; COUNT]) -> [Option<Action>; COUNT] {
+        let mut keys = Self::suggestion();
+        for (key, now) in keys.iter_mut().zip(now) {
+            if *now == Some(Action::NextPlan) {
+                *key = Some(Action::NextPlan);
+            }
+        }
+        keys
+    }
     pub fn suggestion() -> [Option<Action>; COUNT] {
         use Action::*;
         [
@@ -560,6 +570,18 @@ mod tests {
             assert_eq!((&read.keys[0], &read.keys[1]), (&None, &Some(Action::Mute)));
         }
         assert_eq!(config.keys[3].as_ref().unwrap().label(), "Abrir Jogo");
+    }
+    #[test]
+    fn the_suggestion_leaves_the_plan_key_alone() {
+        let mut now: [Option<Action>; COUNT] = Default::default();
+        assert_eq!(Config::suggestion_beside(&now), Config::suggestion());
+        now[3] = Some(Action::NextPlan);
+        now[9] = Some(Action::Claude);
+        let keys = Config::suggestion_beside(&now);
+        assert_eq!(keys[3], Some(Action::NextPlan));
+        let mut rest = keys;
+        rest[3] = None;
+        assert_eq!(rest, Config::suggestion(), "only that key stays");
     }
     #[test]
     fn every_action_has_one_name_and_a_way_to_run() {

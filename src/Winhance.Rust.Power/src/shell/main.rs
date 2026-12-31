@@ -643,6 +643,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 actions::drain(h);
                 0
             }
+            _ if msg == WM_APP + 23 => {
+                actions::post(Cmd::Fresh, null_mut());
+                0
+            }
             _ if msg == WM_APP + 22 => {
                 actions::post(Cmd::JobDone, null_mut());
                 0
@@ -688,8 +692,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 0
             }
             WM_ACTIVATE if ready() && with(|app| app.job.is_none()) => {
-                let current = winhance_power::active_scheme().ok();
-                if with(|app| app.data.active) != current {
+                // The icon announces every change of plan. Without it, this looks itself.
+                let alone = FindWindowW(w!("WinhanceRustResidentV1"), null()).is_null();
+                let other = || {
+                    let current = winhance_power::active_scheme().ok();
+                    with(|app| app.data.active) != current
+                };
+                if alone && other() {
                     actions::post(Cmd::Sync(true), null_mut());
                 } else if with(|app| app.read.elapsed()) > STALE {
                     // Something may have changed in Windows meanwhile.
