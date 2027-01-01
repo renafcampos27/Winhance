@@ -1007,7 +1007,15 @@ impl Resident {
                 match work {
                     Work::Audit(plan, verify, epoch) => {
                         if self.epoch == epoch && Self::current().as_ref() == Some(&plan) {
-                            if let Err(e) = result {
+                            if result.as_ref().is_err_and(|e| e == power::BUSY) {
+                                // Nothing is wrong with the values. The window is still at work.
+                                self.schedule_scoped(
+                                    Some(plan),
+                                    verify,
+                                    5000,
+                                    self.guard.minima_only,
+                                );
+                            } else if let Err(e) = result {
                                 let mut message = e;
                                 if self.guard.plan() == Some(plan.as_str()) {
                                     self.guard.pause();

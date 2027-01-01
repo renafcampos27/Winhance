@@ -795,3 +795,22 @@ Not verified: the effect of the level and the policy on battery, a processor wit
 Copies in Downloads
 - Winhance_Rust_Fase27.13.exe, SHA-256 638B487E40F9FFFBC5EEE871A5D6A21F37490C2AB17A0C9B6E08A8ADDDB6662F
 - Instalar_Winhance_Rust_Fase27.13.exe, SHA-256 9E44DF2D0CA2A86727EC845BC5B6417627E5D12D68388D509CC16783888E4E9E
+
+### Rust stage 27.14 · The window and the icon take turns, newer versions are found · 1 January 2027
+
+The person chose these three points. The first two correct faults of earlier stages.
+
+- **The window and the icon take turns.** Only one of them can change the plans at a time, and each gave up after half a second. Changes can take Windows several seconds, so choices were lost. They now wait up to 20 seconds, on threads of their own. If that is still not enough, the icon puts its check off and does not pause the protection of the saved values. That pause was in the history twice on 31 December.
+- **Saving a value no longer holds the window.** Longest wait for an answer while a value is saved: 0.42 seconds with 27.13, 0.008 now.
+- **"Procurar novas versões"** opened the page of releases on GitHub, which is empty. It now reads the list of the folder instaladores, compares the numbers and offers the page of a newer installer. It asks GitHub only when the person chooses it, and sends nothing about the PC.
+- **Failures of the window** in changing plans and values are written in the history of energy, where the icon writes its own.
+
+Checked: 220 Rust test runs passed (13, 58 and 149) and one more with the real answer of GitHub, isolated installer 14 of 14, all window checks. Live, with the consent of the person, while a test kept the plans busy for three seconds: with 27.13 "Ativar" and a typed value were lost, each time, two rounds for "Ativar". With 27.14 both were done, 10 of 10 checks in two rounds. "Ativar" from rest, 15 changes with each version in turns: 0.5 seconds in the middle with both. Menu during a change 7 of 7, exit code 0 in three situations.
+
+An error of the tests, not of the app: one script pressed Enter in the wrong place and changed three values of the plan Poupança. They were put back at once from a copy made before, and compared value by value. The script now makes sure where the cursor is.
+
+Not verified: the postponed check of the icon live (a live test did not meet the moment, also not with 27.13, so only the waiting itself is tested), a newer version that really exists, no Internet, high contrast. Stage 27.14 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.14.exe, SHA-256 28BC83285AF68ED192EFD1163B7BD682D922210E5AF6343BAF9EA9BFB5AD7979
+- Instalar_Winhance_Rust_Fase27.14.exe, SHA-256 60674C8DEE977E03F927340B38866D083C7B145F07D97E4F6C100F638FEE68DA

@@ -198,7 +198,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.27.13";
+pub const VERSION: &str = "26.06.12.27.14";
 #[test]
 fn the_file_carries_the_same_version_in_words_and_numbers() {
     let resource = include_str!("preview.rc");
@@ -213,7 +213,6 @@ fn the_file_carries_the_same_version_in_words_and_numbers() {
     assert!(resource.contains(&format!("PRODUCTVERSION {numbers}")));
     assert_eq!(resource.matches(&format!("\"{VERSION}\"")).count(), 2);
 }
-pub const RELEASES: &str = "https://github.com/renafcampos27/Winhance/releases";
 
 pub enum Startup {
     On,

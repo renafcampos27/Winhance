@@ -10,6 +10,7 @@ use crate::software::{self, Event, Task, Way};
 use crate::theme::Tone;
 use crate::tweaks;
 use crate::ui::{Choice, choice};
+use crate::versions;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -46,6 +47,8 @@ pub enum Cmd {
     Saver(Guid, saver::Part, bool, u32),
     /// Settings without effect on this processor: shown or not.
     ShowIdle,
+    /// The answer about newer versions.
+    VersionsSeen,
     /// The apps that the search found.
     SeeApps,
     /// The energy page of the Windows settings.
@@ -133,6 +136,7 @@ impl Cmd {
                 | Self::JobDone
                 | Self::ModeSeen
                 | Self::PlanSeen(_)
+                | Self::VersionsSeen
                 | Self::ShowIdle
                 | Self::SeeApps
                 | Self::Edit(_)
@@ -596,6 +600,10 @@ fn run(main: HWND, cmd: Cmd, anchor: HWND) {
         }
         Err(error) => {
             FAILURES.set(FAILURES.get() + 1);
+            if ends {
+                // The message goes away with the next click, the history keeps it.
+                crate::history::record(&format!("Falha na janela · {error}"));
+            }
             read(false);
             notice(Tone::Bad, error);
         }
@@ -628,6 +636,26 @@ fn notice(tone: Tone, text: String) {
     }
 }
 
+fn versions_seen(main: HWND) -> Result<Outcome, String> {
+    match versions::take() {
+        None => {}
+        Some(Err(error)) => return Err(error),
+        Some(Ok(versions::Answer::Newest)) => {
+            let own = options::VERSION;
+            notice(Tone::Good, format!("Tem a versão mais recente, {own}."));
+        }
+        Some(Ok(versions::Answer::Newer { version, page })) => {
+            let own = options::VERSION;
+            let text = format!(
+                "Há uma versão mais recente: {version}.\nTem a {own}.\n\nQuer abrir a página do instalador no GitHub?"
+            );
+            if options::confirm(main, &text) {
+                options::open_target(main, &page)?;
+            }
+        }
+    }
+    Ok(Outcome::Redraw)
+}
 /// Shows the states that Windows confirmed after a change.
 fn take_states(change: &tweaks::Done) {
     TURN.set(TURN.get() + 1);
@@ -676,7 +704,14 @@ fn required_active() -> Result<Guid, String> {
     with(|app| app.data.active).ok_or("O Windows não devolveu o plano ativo.".into())
 }
 
-fn set_value(plan: Guid, id: &str, side: Option<bool>, value: u32) -> Result<(), String> {
+/// Saves one or two sides of a setting. The icon can have the plans for some seconds
+/// and Windows is slow to take a value, so the window does not wait for either.
+fn save_values(
+    main: HWND,
+    plan: Guid,
+    id: &str,
+    values: Vec<(bool, u32)>,
+) -> Result<Outcome, String> {
     let active = required_active()?;
     let setting = with(|app| app.data.settings.iter().find(|s| s.id == id).cloned())
         .ok_or("Definição indisponível")?;
@@ -684,11 +719,21 @@ fn set_value(plan: Guid, id: &str, side: Option<bool>, value: u32) -> Result<(),
         return Err("O plano mudou entretanto. Confirme o valor e volte a guardar.".into());
     }
     let path = preferences_path()?;
-    if plan == active {
-        power::change(&path, plan, &setting, side, value)
-    } else {
-        power::change_other(&path, active, plan, &setting, side, value)
-    }
+    let text = saved_text(plan, setting.title);
+    start(
+        main,
+        format!("A guardar “{}”…", setting.title),
+        move || {
+            for (ac, value) in values {
+                if plan == active {
+                    power::change(&path, plan, &setting, Some(ac), value)?;
+                } else {
+                    power::change_other(&path, active, plan, &setting, Some(ac), value)?;
+                }
+            }
+            Ok(Outcome::Done(text))
+        },
+    )
 }
 fn saved_text(plan: Guid, title: &str) -> String {
     let active = with(|app| app.data.active) == Some(plan);
@@ -996,6 +1041,7 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         }
         Cmd::Saver(plan, part, ac, value) => return change_saver(main, plan, part, ac, value),
         Cmd::ShowIdle => pages::show_idle(!pages::idle_shown()),
+        Cmd::VersionsSeen => return versions_seen(main),
         Cmd::SeeApps => with(|app| (app.page, app.tab) = (Page::Apps, 0)),
         Cmd::WindowsPower => {
             options::open_target(main, "ms-settings:batterysaver")?;
@@ -1089,11 +1135,14 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::Activate(plan) => return activate(plan, false),
         Cmd::Manage(plan) => return manage(main, anchor, plan),
         Cmd::Repair(plan) => {
-            power::repair(&preferences_path()?, required_active()?, plan)?;
-            return done(&format!(
-                "O processador voltou aos valores guardados em {}.",
-                name_of(plan)
-            ));
+            let (path, active, name) = (preferences_path()?, required_active()?, name_of(plan));
+            let text = format!("A repor os valores guardados em {name}…");
+            return start(main, text, move || {
+                power::repair(&path, active, plan)?;
+                Ok(Outcome::Done(format!(
+                    "O processador voltou aos valores guardados em {name}."
+                )))
+            });
         }
         Cmd::New => {
             let plan = required_active()?;
@@ -1126,9 +1175,7 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         }
         Cmd::Value(..) => {}
         Cmd::Set(plan, id, ac, value) => {
-            set_value(plan, id, Some(ac), value)?;
-            let title = catalog::find(id).map_or("", |entry| &entry.title);
-            return done(&saved_text(plan, title));
+            return save_values(main, plan, id, vec![(ac, value)]);
         }
         Cmd::Choose(plan, id, ac) => {
             let setting = with(|app| app.data.settings.iter().find(|s| s.id == id).cloned())
@@ -1147,15 +1194,12 @@ fn execute(main: HWND, cmd: Cmd, anchor: HWND) -> Result<Outcome, String> {
         Cmd::Suggested(plan, id, wanted) => {
             let setting = with(|app| app.data.settings.iter().find(|s| s.id == id).cloned())
                 .ok_or("Definição indisponível")?;
-            for (ac, value) in [(true, wanted[0]), (false, wanted[1])] {
-                if setting.side(ac).is_some()
-                    && setting.side(ac) != value
-                    && let Some(value) = value
-                {
-                    set_value(plan, id, Some(ac), value)?;
-                }
-            }
-            return done(&saved_text(plan, setting.title));
+            let sides = [(true, wanted[0]), (false, wanted[1])].into_iter();
+            let changed = sides.filter_map(|(ac, value)| {
+                let now = setting.side(ac)?;
+                value.filter(|value| *value != now).map(|value| (ac, value))
+            });
+            return save_values(main, plan, id, changed.collect());
         }
         Cmd::Rate(plan, screen) => return rate(main, anchor, plan, &screen),
         Cmd::Rule(change) => {
@@ -1553,7 +1597,10 @@ fn more(main: HWND, anchor: HWND) -> Result<Outcome, String> {
     ];
     items[0].enabled = false;
     match ui::menu(main, anchor, true, &items) {
-        Some(1) => options::open_target(main, options::RELEASES)?,
+        Some(1) => {
+            versions::ask(main)?;
+            notice(Tone::Accent, "A ver as versões no GitHub…".into());
+        }
         Some(3) => {
             let log = history::energy_log().map_err(|e| e.to_string())?;
             if !log.is_file() {

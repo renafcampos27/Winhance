@@ -46,6 +46,7 @@ mod tasks;
 mod theme;
 mod tweaks;
 mod ui;
+mod versions;
 use actions::Cmd;
 use model::Snapshot;
 use pages::{PAGES, Page};
@@ -686,6 +687,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     }
                 }
                 1
+            }
+            versions::MESSAGE => {
+                actions::post(Cmd::VersionsSeen, null_mut());
+                0
             }
             software::MESSAGE => {
                 actions::post(Cmd::AppNews, null_mut());

@@ -11,7 +11,14 @@ impl Drop for EditLock {
         }
     }
 }
+/// What a caller hears when the other process kept the plans for all that time.
+pub const BUSY: &str = "Outra alteração está em curso.";
+/// The icon and the window take turns. One change can take Windows ten seconds, so
+/// giving up earlier lost choices. Only threads that may wait call this.
 fn lock_edits() -> Result<EditLock, String> {
+    lock_within(20_000)
+}
+fn lock_within(patience: u32) -> Result<EditLock, String> {
     let handle = unsafe {
         CreateMutexW(
             std::ptr::null(),
@@ -23,13 +30,13 @@ fn lock_edits() -> Result<EditLock, String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     if !matches!(
-        unsafe { WaitForSingleObject(handle, 500) },
+        unsafe { WaitForSingleObject(handle, patience) },
         WAIT_OBJECT_0 | WAIT_ABANDONED
     ) {
         unsafe {
             CloseHandle(handle);
         }
-        return Err("Outra alteração está em curso.".into());
+        return Err(BUSY.into());
     }
     Ok(EditLock(handle))
 }
@@ -113,4 +120,28 @@ pub fn audit_scoped(
         entries.retain(|e| e.retry_cpu_zero);
     }
     reconcile(&mut WindowsPower, plan, &entries, verify)
+}
+
+#[test]
+fn a_change_waits_for_the_other_process_instead_of_giving_up() {
+    let hold = |time: u64| {
+        let (ready, taken) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _lock = lock_edits().unwrap();
+            ready.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(time));
+        });
+        taken.recv().unwrap();
+        thread
+    };
+    // Longer than the half second that it used to wait.
+    let other = hold(900);
+    let start = std::time::Instant::now();
+    assert!(lock_edits().is_ok());
+    assert!(start.elapsed().as_millis() >= 800);
+    other.join().unwrap();
+    // Someone who never ends does not block for ever, and says why.
+    let other = hold(600);
+    assert_eq!(lock_within(100).err().as_deref(), Some(BUSY));
+    other.join().unwrap();
 }
