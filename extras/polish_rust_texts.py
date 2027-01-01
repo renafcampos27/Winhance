@@ -92,6 +92,12 @@ CHOICES = {
 }
 # The same registry value as "show-thumbnails", with the opposite meaning.
 REPEATED = ("explorer-customization-show-thumbnails",)
+# The name that Windows shows for this version only. The original fits every Python.
+PROGRAMS = {"external-app-python313": "Python 3.13.{version} ({arch})"}
+# Newer versions of Windows gave this task another name. It runs the same program.
+RENAMED_TASKS = {
+    "gaming-task-compatibility-appraiser": "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser Exp",
+}
 # Less protection is a choice of the person, never advice.
 NOT_ADVISED = ("security-uac-level", "security-smart-app-control", "privacy-lock-screen")
 WARNINGS = {
@@ -182,6 +188,13 @@ def polish(check=False):
                 state["name"] = set_to(name, CHOICES.get((row["id"], name), name))
             if "warn" in state:
                 state["warn"] = fix(state["warn"], False)
+        for old, new in RENAMED_TASKS.items():
+            if row["id"] == old:
+                for index, state in enumerate(row["states"]):
+                    if not any(step["k"] == new for step in state["steps"]):
+                        state["steps"] = set_to(state["steps"], state["steps"] + [{"do": "task", "k": new, "v": index}])
+                if not any(read["task"] == new for read in row["reads"]):
+                    row["reads"] = set_to(row["reads"], row["reads"] + [{"task": new}])
     catalog = load("catalog.json")
     for row in catalog:
         row["title"], row["group"] = fix(row["title"], True), fix(row["group"], True)
@@ -192,6 +205,8 @@ def polish(check=False):
             row["recommended"] = set_to(row["recommended"], ADVICE[row["id"]])
     apps = load("apps.json")
     for row in apps:
+        if row["id"] in PROGRAMS:
+            row["uninstall_name"] = set_to(row["uninstall_name"], PROGRAMS[row["id"]])
         row["group"], row["detail"] = fix(row["group"], True), fix(row["detail"], False)
     return changes, lambda: (save("tweaks.json", tweaks, True), save("catalog.json", catalog, True), save("apps.json", apps, True))
 

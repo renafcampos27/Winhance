@@ -814,3 +814,19 @@ Not verified: the postponed check of the icon live (a live test did not meet the
 Copies in Downloads
 - Winhance_Rust_Fase27.14.exe, SHA-256 28BC83285AF68ED192EFD1163B7BD682D922210E5AF6343BAF9EA9BFB5AD7979
 - Instalar_Winhance_Rust_Fase27.14.exe, SHA-256 60674C8DEE977E03F927340B38866D083C7B145F07D97E4F6C100F638FEE68DA
+
+### Rust stage 27.15 · Installed apps told right, tasks that are gone, a faster list · 1 January 2027
+
+The person chose these three points. They come from a comparison of what the app says with what Windows says: 226 apps and 342 options on this PC.
+
+- **Three apps were shown as installed that were not:** PDFgear, Revo Uninstaller and Python 3.13. Names of programs can have gaps in braces, such as "Opera {version}", and the identifiers of two installers have braces of their own. They were read as gaps, so any program with the same kind of installer fitted, 19 on this PC. The name for Python 3.13 fitted every Python. An identifier now only fits itself, and a test makes sure that no pattern fits a program nobody knows.
+- **Scheduled tasks that are gone** are no longer listed. An update of Windows can leave their entry behind without the task, and the app showed "Desconhecido" and asked for administrator rights. The compatibility appraiser has another name in newer versions, and the option now covers both. On this PC it reads "Ligado", as Windows says.
+- **The list of apps** keeps the last answer of winget and shows it until the new one is there. All 186 buttons of "Outras" after 1.1 seconds instead of 4.5, with the same result in the end. On battery the wait was 9 seconds. Only names of packages are kept, and no button depends on them for what it does.
+
+Checked: 224 Rust test runs passed (13, 58 and 153), isolated installer 14 of 14. The comparison again: four apps differ from the list of winget, and the registry shows that all four are installed. 39 apps have nothing to compare with.
+
+Not verified: turning the renamed task off and on (it needs administrator rights), removing an app, the kept list written by the real window (its parts are tested, and the speed with a list made for the test). Stage 27.15 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.15.exe, SHA-256 19596D32A40EDD684ABB421F36DF01C3980A693DEE46A994EDC43747478B4DA6
+- Instalar_Winhance_Rust_Fase27.15.exe, SHA-256 9D0A837CA340DE18995F5BEE5FBF6432ADDDEC3084D1B3F2196DD41F0FFC91D8

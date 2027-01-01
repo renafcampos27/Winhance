@@ -17,8 +17,31 @@ use windows_sys::Win32::System::Services::*;
 const LIST: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree";
 
 /// Windows lists every task here, also the ones it does not let everybody open.
+/// An update can leave the entry of a task behind, so its file counts too.
 pub fn exists(path: &str) -> bool {
-    crate::tweaks::key_exists(&format!("{LIST}{path}"))
+    crate::tweaks::key_exists(&format!("{LIST}{path}")) && has_file(&folder(), path)
+}
+fn folder() -> std::path::PathBuf {
+    let windows = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+    std::path::Path::new(&windows).join(r"System32\Tasks")
+}
+/// True also when Windows does not let this person look.
+fn has_file(folder: &std::path::Path, path: &str) -> bool {
+    let file = folder.join(path.trim_start_matches('\\'));
+    file.try_exists().unwrap_or(true)
+}
+
+#[test]
+fn a_task_without_its_file_does_not_exist() {
+    let folder = std::env::temp_dir().join(format!("winhance-tasks-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("Microsoft")).unwrap();
+    std::fs::write(folder.join(r"Microsoft\Ativa"), "x").unwrap();
+    assert!(has_file(&folder, r"\Microsoft\Ativa"));
+    assert!(!has_file(&folder, r"\Microsoft\Antiga"));
+    std::fs::remove_dir_all(folder).unwrap();
+    // With the real folder: no such entry, and one that every Windows has.
+    assert!(!exists(r"\Microsoft\Windows\Winhance\Nunca existiu"));
+    assert!(exists(r"\Microsoft\Windows\Defrag\ScheduledDefrag"));
 }
 
 struct Apartment;

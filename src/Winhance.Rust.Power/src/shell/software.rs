@@ -6,7 +6,7 @@ use crate::tweaks::{self, Value};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use windows::Management::Deployment::{PackageManager, RemovalOptions};
@@ -98,7 +98,8 @@ pub enum Event {
     Finished(&'static App, Task, Result<bool, String>),
 }
 
-/// Compares with a pattern such as "Opera {version}". Each part in braces is any text.
+/// Compares with a pattern such as "Opera {version}". Each part in braces is any text,
+/// but an identifier such as {7DACF63A-4EE4-4837-9AF9-C65D4509FFB4} is only itself.
 fn matches(text: &str, pattern: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('{') else {
         return text == pattern;
@@ -106,9 +107,23 @@ fn matches(text: &str, pattern: &str) -> bool {
     let Some(text) = text.strip_prefix(start) else {
         return false;
     };
-    let rest = rest.split_once('}').map_or("", |(_, rest)| rest);
+    let (gap, rest) = rest.split_once('}').unwrap_or((rest, ""));
+    if identifier(gap) {
+        let inside = text
+            .strip_prefix('{')
+            .and_then(|text| text.strip_prefix(gap));
+        let after = inside.and_then(|text| text.strip_prefix('}'));
+        return after.is_some_and(|text| matches(text, rest));
+    }
     let mut ends = text.char_indices().map(|(i, c)| i + c.len_utf8());
     ends.any(|end| matches(&text[end..], rest))
+}
+fn identifier(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
+        && parts
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 fn any_match(list: &HashSet<String>, pattern: &Option<String>) -> bool {
     pattern.as_ref().is_some_and(|pattern| {
@@ -132,14 +147,7 @@ impl Found {
             Event::Winget(list) => self.winget = Some(list),
             Event::Finished(app, task, Ok(_)) => {
                 // The full winget list is slow, so note the known change at once.
-                let ids = app.winget.iter().chain(&app.store);
-                let list = self.winget.get_or_insert_default();
-                for id in ids.map(|id| id.to_lowercase()) {
-                    match task {
-                        Task::Install => list.insert(id),
-                        Task::Remove => list.remove(&id),
-                    };
-                }
+                note(self.winget.get_or_insert_default(), app, task);
             }
             Event::Finished(..) => {}
         }
@@ -291,6 +299,46 @@ fn winget_list() -> HashSet<String> {
         .collect()
 }
 
+/// winget takes many seconds to answer, so its last answer is shown until then.
+/// Only names of packages are kept. What a button does never depends on them.
+mod cache {
+    use super::*;
+    fn file() -> Option<PathBuf> {
+        let folder = crate::tray::local_app_data().ok()?.join("Winhance/Cache");
+        Some(folder.join("AppIds.json"))
+    }
+    pub fn read() -> Option<HashSet<String>> {
+        read_from(&file()?)
+    }
+    pub fn write(ids: &HashSet<String>) {
+        // Checks off screen leave nothing behind.
+        if let Some(path) = file().filter(|_| !crate::offscreen()) {
+            write_to(&path, ids);
+        }
+    }
+    pub fn read_from(path: &Path) -> Option<HashSet<String>> {
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let ids = data["Ids"].as_array()?.iter();
+        let ids: HashSet<_> = ids
+            .filter_map(|id| id.as_str().map(str::to_lowercase))
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    }
+    pub fn write_to(path: &Path, ids: &HashSet<String>) {
+        // An empty list means that winget did not answer.
+        if ids.is_empty() {
+            return;
+        }
+        let mut ids: Vec<&String> = ids.iter().collect();
+        ids.sort_unstable();
+        let bytes = serde_json::json!({ "Ids": ids }).to_string().into_bytes();
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = winhance_power::storage::write_json_atomic(path, None, &bytes, || true);
+    }
+}
+
 static NEWS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 fn send(window: usize, event: Event) {
     if let Ok(mut news) = NEWS.lock() {
@@ -310,7 +358,14 @@ pub fn scan(window: HWND, everything: bool) {
     });
     if everything {
         std::thread::spawn(move || send(window, Event::Features(features())));
-        std::thread::spawn(move || send(window, Event::Winget(winget_list())));
+        std::thread::spawn(move || {
+            if let Some(known) = cache::read() {
+                send(window, Event::Winget(known));
+            }
+            let list = winget_list();
+            cache::write(&list);
+            send(window, Event::Winget(list));
+        });
     }
 }
 
@@ -444,7 +499,22 @@ fn finish(window: usize, app: &'static App, task: Task, result: Result<bool, Str
     if app.feature.is_some() {
         send(window, Event::Features(features()));
     }
+    if result.is_ok()
+        && let Some(mut known) = cache::read()
+    {
+        note(&mut known, app, task);
+        cache::write(&known);
+    }
     send(window, Event::Finished(app, task, result));
+}
+/// What an installation or a removal changes in the list of winget.
+fn note(list: &mut HashSet<String>, app: &App, task: Task) {
+    for id in app.winget.iter().chain(&app.store) {
+        match task {
+            Task::Install => list.insert(id.to_lowercase()),
+            Task::Remove => list.remove(&id.to_lowercase()),
+        };
+    }
 }
 fn admin_result(code: u32) -> Result<bool, String> {
     match code {
@@ -619,6 +689,91 @@ mod tests {
             "waterfox ({arch} {locale})"
         ));
         assert!(matches("7-zip", "7-zip") && !matches("7-zip 2", "7-zip"));
+    }
+    #[test]
+    fn an_identifier_in_braces_is_not_a_gap() {
+        let own = "{7dacf63a-4ee4-4837-9af9-c65d4509ffb4}_is1";
+        assert!(matches(own, own));
+        for other in [
+            "hwinfo_is1",
+            "{4bfab06c-59ec-499f-9a07-67cd335ca9e0}_is1",
+            "_is1",
+        ] {
+            assert!(!matches(other, own), "{other}");
+        }
+        assert!(identifier("7dacf63a-4ee4-4837-9af9-c65d4509ffb4"));
+        assert!(!identifier("version") && !identifier("arch") && !identifier(""));
+        // The programs of other people that looked like these three.
+        let mut found = Found {
+            ready: true,
+            ..Default::default()
+        };
+        found.keys = set(&["HWiNFO64_is1", "{4bfab06c-59ec-499f-9a07-67cd335ca9e0}_is1"]);
+        found.names = set(&[
+            "Python 3.14.10 (64-bit)",
+            "Python 3.15.2",
+            "Python Launcher",
+        ]);
+        found.winget = Some(HashSet::new());
+        for id in [
+            "external-app-pdfgear",
+            "external-app-revo-uninstaller",
+            "external-app-python313",
+        ] {
+            assert_eq!(found.installed(app(id)), Some(false), "{id}");
+        }
+        // And each of them when it really is there.
+        found.keys = set(&["{7DACF63A-4EE4-4837-9AF9-C65D4509FFB4}_is1"]);
+        found.names = set(&["Python 3.13.2 (64-bit)"]);
+        assert_eq!(found.installed(app("external-app-pdfgear")), Some(true));
+        assert_eq!(found.installed(app("external-app-python313")), Some(true));
+        assert_eq!(
+            found.installed(app("external-app-revo-uninstaller")),
+            Some(false)
+        );
+    }
+    #[test]
+    fn no_pattern_matches_every_program() {
+        // A name that no list can know stands for the programs of other people.
+        let strange = [
+            "qzx 1.0 (x64)",
+            "{00000000-0000-0000-0000-000000000001}_is1",
+            "qzx_is1",
+        ];
+        for app in all() {
+            for pattern in [&app.uninstall_key, &app.uninstall_name]
+                .into_iter()
+                .flatten()
+            {
+                let pattern = pattern.to_lowercase();
+                assert!(
+                    !strange.iter().any(|name| matches(name, &pattern)),
+                    "{}",
+                    app.name
+                );
+            }
+        }
+    }
+    #[test]
+    fn the_last_answer_of_winget_is_kept_and_follows_changes() {
+        let folder = std::env::temp_dir().join(format!("winhance-ids-{}", std::process::id()));
+        let path = folder.join("Cache/AppIds.json");
+        assert_eq!(cache::read_from(&path), None);
+        let mut ids = set(&["Brave.Brave", "VideoLAN.VLC"]);
+        cache::write_to(&path, &ids);
+        assert_eq!(cache::read_from(&path).as_ref(), Some(&ids));
+        // winget without an answer does not erase what was known.
+        cache::write_to(&path, &HashSet::new());
+        assert_eq!(cache::read_from(&path).as_ref(), Some(&ids));
+        note(&mut ids, app("external-app-vlc"), Task::Remove);
+        assert_eq!(ids, set(&["Brave.Brave"]));
+        note(&mut ids, app("external-app-vlc"), Task::Install);
+        assert!(ids.contains("videolan.vlc"));
+        for broken in ["", "[]", "{\"Ids\":5}", "{\"Ids\":[]}"] {
+            std::fs::write(&path, broken).unwrap();
+            assert_eq!(cache::read_from(&path), None, "{broken}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
     #[test]
     fn detection_waits_only_when_it_must() {

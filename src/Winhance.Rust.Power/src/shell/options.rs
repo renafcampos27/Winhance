@@ -198,7 +198,7 @@ pub fn open_target(h: HWND, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub const VERSION: &str = "26.06.12.27.14";
+pub const VERSION: &str = "26.06.12.27.15";
 #[test]
 fn the_file_carries_the_same_version_in_words_and_numbers() {
     let resource = include_str!("preview.rc");
