@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::System::Power::*;
-use winhance_power::{Guid, active_scheme, visit_plans};
+use winhance_power::{Guid, active_scheme, overlay, visit_plans};
 
 #[derive(Deserialize)]
 struct Rule {
@@ -541,6 +541,11 @@ fn activate_installed(
         }
         Ok(())
     };
+    // The plan is the only choice. The mode of Windows goes along.
+    let follows = prefs.enabled(overlay::FOLLOWS);
+    if follows && overlay::balanced(plan) {
+        let _ = overlay::align(plan);
+    }
     let pt = prefs.portuguese();
     let mut passed = false;
     if matches!(selection, Selection::Shortcut | Selection::Window { .. }) {
@@ -553,6 +558,10 @@ fn activate_installed(
     }
     if before != plan {
         crate::history::plan_changed(prefs, before, plan, cause);
+    }
+    if follows && !passed {
+        // The plan is right also without it, so this is no failure of the change.
+        let _ = overlay::align(plan);
     }
     Ok(remember && !passed)
 }

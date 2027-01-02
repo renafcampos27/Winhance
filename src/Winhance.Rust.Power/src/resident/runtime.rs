@@ -328,9 +328,11 @@ impl Resident {
         if !self.native {
             return;
         }
-        let loaded = Preferences::read(&self.settings)
-            .map_err(|e| e.to_string())
-            .and_then(|prefs| Config::read(&prefs.data));
+        let prefs = Preferences::read(&self.settings).map_err(|e| e.to_string());
+        if let Ok(prefs) = &prefs {
+            overlay::keep(prefs.enabled(overlay::FOLLOWS));
+        }
+        let loaded = prefs.and_then(|prefs| Config::read(&prefs.data));
         let auto = &mut self.automation;
         let config = match loaded {
             Ok(config) => {
@@ -1169,10 +1171,11 @@ impl Resident {
                     _ => tray::Automation::Paused,
                 };
                 // Said only while nothing else is changing the plan.
-                let over = if self.busy || !self.native {
-                    Over::Nothing
-                } else {
-                    overlay::over()
+                let over = match overlay::over() {
+                    _ if self.busy || !self.native => Over::Nothing,
+                    // That is put right by itself.
+                    Over::Mode if overlay::kept() => Over::Nothing,
+                    over => over,
                 };
                 // For the next time, should Windows have changed something in silence.
                 overlay::look_again();
@@ -1183,6 +1186,16 @@ impl Resident {
                     tray::Selection::Open => self.exit_action = Some(ExitAction::Open),
                     tray::Selection::Close => self.exit_action = Some(ExitAction::Close),
                     tray::Selection::Plan(guid) => self.pick_plan(guid),
+                    tray::Selection::WindowsPower => {
+                        if Command::new("explorer.exe")
+                            .arg("ms-settings:batterysaver")
+                            .spawn()
+                            .is_err()
+                        {
+                            let text = "Não foi possível abrir as definições do Windows.";
+                            self.tray.notify("Winhance · Energia", text);
+                        }
+                    }
                     tray::Selection::PlanValues => {
                         if let Some(plan) = Self::current().filter(|_| !self.busy) {
                             self.start_operation(Work::PlanValues(plan));

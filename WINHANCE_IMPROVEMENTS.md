@@ -830,3 +830,19 @@ Not verified: turning the renamed task off and on (it needs administrator rights
 Copies in Downloads
 - Winhance_Rust_Fase27.15.exe, SHA-256 19596D32A40EDD684ABB421F36DF01C3980A693DEE46A994EDC43747478B4DA6
 - Instalar_Winhance_Rust_Fase27.15.exe, SHA-256 9D0A837CA340DE18995F5BEE5FBF6432ADDDEC3084D1B3F2196DD41F0FFC91D8
+
+### Rust stage 27.16 · The power mode of Windows follows the plan · 2 January 2027
+
+The person asked why Windows says "Melhor desempenho" when another plan is chosen, and wanted that simpler and automatic.
+
+- **The plan is the only choice.** Poupança sets the mode "Melhor eficiência energética", Equilibrado the balanced mode, which lets the values of the plan count, and Elevado "Melhor desempenho". That happens with every way to change the plan, after a change between charger and battery, and also when the mode is changed in Windows itself. Should another program insist, the app stops after five changes in half a minute and tries again later.
+- **The page Planos is simpler.** The card with the mode, its list and the percentages is gone. A switch "Modo de energia do Windows igual ao plano" is on by default. Who turns it off gets the old card back.
+- **The energy saver of Windows** is another switch of Windows, and programs have no documented way to turn it off. When it limits the active plan, the plan says so in one sentence, with the button "Desligar no Windows". The menu of the icon has the same.
+
+Checked: 227 Rust test runs passed (15, 58 and 154), isolated installer 14 of 14. Live, with the consent of the person: each mode in each plan leaves the plan and its saved values alone. The mode followed six changes of plan with the key and the menu, and came back within 0.7 seconds after a change in Windows, 11 of 11. In the real window "Ativar" and the new switch 6 of 6. The plan key from rest in turns with 27.15, 12 changes each: the same times. Exit code 0 in three situations. Plan, values, preferences and mode were put back as they were.
+
+Not verified: pulling the charger out and in with this version, the balanced plan with the energy saver off (the values counted then in the test of 27.11), the entry of the menu that opens the settings. One live script stopped because it read the preferences while they were being saved. Stage 27.16 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.16.exe, SHA-256 79CA5719ADD14EA3AA3C894AB621DC286240862659EBB13C63A36009A8218DD5
+- Instalar_Winhance_Rust_Fase27.16.exe, SHA-256 72E829B364CA0AFA6C8631DECB46134A2E3CC01F8A172184EB971E1D2F77BD7B

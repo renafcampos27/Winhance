@@ -5,12 +5,16 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, Once, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::ERROR_PROC_NOT_FOUND;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, POWERBROADCAST_SETTING,
     PowerSettingRegisterNotification, SYSTEM_POWER_STATUS,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey,
+    RegNotifyChangeKeyValue, RegOpenKeyExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_POWERSETTINGCHANGE};
 use windows_sys::core::{GUID, w};
@@ -95,6 +99,80 @@ const SAVERS: [u128; 2] = [
     0xe00958c0_c213_4ace_ac77_fecced2eeea5,
 ];
 
+/// The preference that lets the mode of Windows follow the plan. On unless turned off.
+pub const FOLLOWS: &str = "WindowsModeFollowsPlan";
+const EFFICIENT: u128 = 0x961cc777_2547_4f9d_8174_7d86181b8a7a;
+const FAST: u128 = 0xded574b5_45a0_4f42_8737_46345c09c238;
+/// The mode that says the same as a plan, by what kind of plan Windows sees in it.
+/// A balanced plan gets the mode without values of its own, so that its values count.
+fn suited(kind: u32) -> Option<u128> {
+    match kind {
+        0 => Some(EFFICIENT),
+        1 => Some(FAST),
+        2 => Some(NONE),
+        _ => None,
+    }
+}
+fn wanted(plan: Guid) -> Option<u128> {
+    let group = "fea3413e-7e05-4911-9a71-700331f1c294".parse().ok()?;
+    let kind = "245d8541-3943-4422-b025-13a784f679b7".parse().ok()?;
+    suited(crate::values::read(plan, group, kind, true).ok()?)
+}
+/// Gives Windows the mode of this plan. True when it had another one.
+pub fn align(plan: Guid) -> Result<bool, String> {
+    // A Windows without modes has nothing to follow.
+    let (Some(wanted), Some(now)) = (wanted(plan), chosen()) else {
+        return Ok(false);
+    };
+    if wanted == now {
+        return Ok(false);
+    }
+    choose(wanted).map(|()| true)
+}
+/// Whether a balanced plan is about to start. Its mode has to be there first, or
+/// Windows would use the values of the old mode for a moment.
+pub fn balanced(plan: Guid) -> bool {
+    wanted(plan) == Some(NONE)
+}
+static KEEP: AtomicBool = AtomicBool::new(false);
+/// Keeps the mode at the plan from now on, also after a change in Windows itself.
+pub fn keep(on: bool) {
+    KEEP.store(on, Relaxed);
+    look_again();
+}
+pub fn kept() -> bool {
+    KEEP.load(Relaxed)
+}
+/// Another program may insist on its mode. Five changes in half a minute are enough,
+/// then it waits. Takes the time so far of the present half minute and the count.
+fn may_change(passed: Duration, count: u32) -> bool {
+    passed >= PAUSE || count < 5
+}
+const PAUSE: Duration = Duration::from_secs(30);
+fn keep_aligned(plan: Guid) {
+    static TIMES: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+    let mut times = TIMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (start, count) = times.unwrap_or((Instant::now(), 0));
+    if !may_change(start.elapsed(), count) {
+        // Later again, without holding the looks that follow.
+        let _ = std::thread::Builder::new().spawn(|| {
+            std::thread::sleep(PAUSE);
+            look_again();
+        });
+        return;
+    }
+    if align(plan) == Ok(true) {
+        let fresh = start.elapsed() >= PAUSE;
+        *times = Some(if fresh {
+            (Instant::now(), 1)
+        } else {
+            (start, count + 1)
+        });
+        // Windows needs a moment to use it.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 /// What of Windows lies over the active plan now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Over {
@@ -128,6 +206,9 @@ pub fn look_again() {
         let mut power = SYSTEM_POWER_STATUS::default();
         let known = unsafe { GetSystemPowerStatus(&mut power) } != 0;
         let plan = crate::active_scheme().ok();
+        if let Some(plan) = plan.filter(|_| kept()) {
+            keep_aligned(plan);
+        }
         let over = known
             && matches!(power.ACLineStatus, 0 | 1)
             && plan.is_some_and(|plan| replaces(plan, power.ACLineStatus == 1));
@@ -147,6 +228,26 @@ pub fn follow() {
     FOLLOWED.store(true, Relaxed);
     listen();
     look_again();
+    // The reports are about values in use. In a plan without modes, or with the energy
+    // saver on, another mode changes none, so the place where Windows keeps it is watched.
+    let _ = std::thread::Builder::new().spawn(|| {
+        while mode_written() {
+            look_again();
+        }
+    });
+}
+/// Waits until Windows writes its modes or the active plan. False when it cannot wait.
+fn mode_written() -> bool {
+    let mut key = null_mut();
+    unsafe {
+        let path = w!(r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_NOTIFY, &mut key) != 0 {
+            return false;
+        }
+        let code = RegNotifyChangeKeyValue(key, 0, REG_NOTIFY_CHANGE_LAST_SET, null_mut(), 0);
+        RegCloseKey(key);
+        code == 0
+    }
 }
 static FOLLOWED: AtomicBool = AtomicBool::new(false);
 /// Nothing but a sign that the values in use changed.
@@ -254,6 +355,20 @@ fn the_energy_saver_is_heard_and_forgotten_again() {
     assert_eq!(tell(2, 1), 3);
     assert_eq!(tell(1, 0), 2);
     assert_eq!(tell(2, 0), 0);
+}
+#[test]
+fn each_kind_of_plan_has_its_mode() {
+    assert_eq!(suited(0), Some(EFFICIENT));
+    assert_eq!(suited(1), Some(FAST));
+    assert_eq!(suited(2), Some(NONE));
+    assert_eq!(suited(7), None, "an unknown kind changes nothing");
+}
+#[test]
+fn a_program_that_insists_does_not_start_an_endless_fight() {
+    let soon = Duration::from_secs(3);
+    assert!((0..5).all(|count| may_change(soon, count)));
+    assert!(!may_change(soon, 5) && !may_change(soon, 50));
+    assert!(may_change(PAUSE, 50), "later it tries again");
 }
 #[test]
 fn identifiers_keep_their_bytes() {

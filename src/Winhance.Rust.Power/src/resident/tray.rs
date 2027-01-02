@@ -63,6 +63,8 @@ pub enum Selection {
     Plan(String),
     /// The values of the plan instead of those of the power mode of Windows.
     PlanValues,
+    /// The page of Windows with its energy saver.
+    WindowsPower,
     PauseHour,
     Pause,
     Resume,
@@ -302,10 +304,9 @@ impl Tray {
                 append(menu, MF_GRAYED, 0, text);
                 append(menu, 0, 6, "Usar os valores do plano");
             }
-            // Only Windows can turn its energy saver off, so there is no offer.
+            // Only Windows can turn its energy saver off, so this leads there.
             Over::Saver => {
-                let text = "A Poupança de energia do Windows está a anular o plano";
-                append(menu, MF_GRAYED, 0, text);
+                append(menu, 0, 7, "Desligar a Poupança de energia do Windows…");
             }
         }
         append(menu, MF_SEPARATOR, 0, "");
@@ -362,6 +363,7 @@ impl Tray {
             4 => Selection::Pause,
             5 => Selection::Resume,
             6 => Selection::PlanValues,
+            7 => Selection::WindowsPower,
             100..=102 => plans
                 .get((clicked - 100) as usize)
                 .filter(|p| p.installed)

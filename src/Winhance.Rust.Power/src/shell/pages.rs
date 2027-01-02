@@ -14,7 +14,7 @@ use crate::ui::{Card, Control, Item, Kind};
 use crate::{App, keys, options, power, system};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::{Win32::UI::WindowsAndMessaging::FindWindowW, core::w};
-use winhance_power::Guid;
+use winhance_power::{Guid, overlay};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -712,6 +712,7 @@ fn rate_text(rates: &[(String, u32)], screens: &[Screen]) -> Option<String> {
 fn plans(data: &Snapshot, early: Option<Guid>) -> Vec<Item> {
     // Windows uses the new plan already, though its values are still being checked.
     let active_now = early.or(data.active);
+    let follows = data.prefs.enabled(overlay::FOLLOWS);
     let mut items = vec![Item::Group("Planos instalados".into())];
     for plan in &data.plans {
         let active = active_now == Some(plan.id);
@@ -730,6 +731,30 @@ fn plans(data: &Snapshot, early: Option<Guid>) -> Vec<Item> {
                     ))
                     .hint(REPAIR_HINT),
             );
+        }
+        let mut warnings = plan.drift.clone();
+        let mode = data
+            .mode
+            .as_ref()
+            .filter(|_| active && follows && early.is_none());
+        if let Some(mode) = mode.filter(|mode| !mode.replaced(&plan.under_mode).is_empty()) {
+            // One sentence and one button. The numbers are of no help here.
+            if mode.saver {
+                let text = "A Poupança de energia do Windows está ligada e limita este plano";
+                warnings.push(text.into());
+                controls.push(
+                    Control::button("Desligar no Windows", "\u{E8A7}", Cmd::WindowsPower).named(
+                        "Abrir as definições do Windows para desligar a Poupança de energia",
+                    ),
+                );
+            } else {
+                warnings.push("O modo de energia do Windows está a limitar este plano".into());
+                controls.push(
+                    Control::button("Corrigir", "", Cmd::Mode(mode::PLAN_VALUES))
+                        .primary()
+                        .named(format!("Usar os valores de {}", plan.name)),
+                );
+            }
         }
         if !active {
             controls.push(
@@ -758,11 +783,7 @@ fn plans(data: &Snapshot, early: Option<Guid>) -> Vec<Item> {
             } else {
                 vec![]
             },
-            warning: if plan.drift.is_empty() {
-                String::new()
-            } else {
-                plan.drift.join("\n")
-            },
+            warning: warnings.join("\n"),
             controls,
         }));
     }
@@ -771,10 +792,20 @@ fn plans(data: &Snapshot, early: Option<Guid>) -> Vec<Item> {
             "O Windows não devolveu nenhum plano. Prima F5 para tentar de novo.".into(),
         ));
     }
-    if let Some(mode) = &data.mode {
+    // With the mode at the plan there is nothing to choose here.
+    if let Some(mode) = data.mode.as_ref().filter(|_| !follows) {
         items.extend(mode_card(mode, data, early.is_some()));
     }
     items.push(Item::Group("Comportamento".into()));
+    if data.mode.is_some() {
+        items.push(switch(
+            "\u{EC48}",
+            "Modo de energia do Windows igual ao plano",
+            "Poupança usa a melhor eficiência, Equilibrado o modo equilibrado e Elevado o melhor desempenho",
+            follows,
+            Cmd::Preference(overlay::FOLLOWS),
+        ));
+    }
     items.push(switch(
         "\u{E72C}",
         "Manter os valores guardados",
@@ -1443,7 +1474,7 @@ fn preferences(data: &Snapshot, light: bool) -> Vec<Item> {
 mod tests {
     use super::*;
     use crate::saver::Saver;
-    use serde_json::json;
+    use serde_json::{Value, json};
     fn sample() -> Snapshot {
         Snapshot::capture(None, None)
     }
@@ -1729,6 +1760,8 @@ mod tests {
     #[test]
     fn the_plans_page_says_when_the_mode_of_windows_replaces_values() {
         let mut data = sample();
+        // Only who keeps the mode apart from the plan sees its card.
+        data.prefs.data[overlay::FOLLOWS] = json!(false);
         let card = |data: &Snapshot| {
             let items = plans(data, None);
             let mode = |card: &&&Card| card.title == "Modo de energia do Windows";
@@ -1769,6 +1802,53 @@ mod tests {
             assert_eq!(has(Cmd::Mode(mode::PLAN_VALUES)), !saver);
             assert_eq!(has(Cmd::WindowsPower), saver);
         }
+    }
+    #[test]
+    fn with_the_mode_at_the_plan_the_page_stays_simple() {
+        let mut data = sample();
+        data.prefs.data[overlay::FOLLOWS] = Value::Null;
+        let Some(active) = data.active.filter(|_| data.mode.is_some()) else {
+            return;
+        };
+        let plan = data
+            .plans
+            .iter_mut()
+            .find(|plan| plan.id == active)
+            .unwrap();
+        let name = plan.name.clone();
+        plan.drift.clear();
+        plan.under_mode = vec![Setting {
+            id: "processor-min-state",
+            title: "Mínimo",
+            ac: Some(0),
+            dc: Some(0),
+            modes: vec![],
+        }];
+        let look = |data: &Snapshot| {
+            let items = plans(data, None);
+            let find = |title: &str| {
+                let hit = |card: &&&Card| card.title == title;
+                cards(&items).iter().find(hit).map(|card| (*card).clone())
+            };
+            assert!(find("Modo de energia do Windows").is_none());
+            assert!(find("Modo de energia do Windows igual ao plano").is_some());
+            find(&name).unwrap()
+        };
+        data.mode.as_mut().unwrap().pretend(mode::PLAN_VALUES);
+        assert!(look(&data).warning.is_empty());
+        for (saver, cmd) in [
+            (true, Cmd::WindowsPower),
+            (false, Cmd::Mode(mode::PLAN_VALUES)),
+        ] {
+            data.mode.as_mut().unwrap().pretend_lost(saver);
+            let card = look(&data);
+            assert_eq!(card.warning.lines().count(), 1, "{}", card.warning);
+            assert!(!card.warning.contains('%'));
+            assert!(card.controls.iter().any(|c| c.cmd == cmd));
+        }
+        // While a plan is changing the old mode is no news.
+        let items = plans(&data, Some(active));
+        assert!(cards(&items).iter().all(|c| !c.warning.contains("limita")));
     }
     #[test]
     fn a_plan_that_windows_changed_says_which_way_the_repair_goes() {
