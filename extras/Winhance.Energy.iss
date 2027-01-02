@@ -1,10 +1,10 @@
-﻿#define BuiltExe "Winhance_Rust_Fase27.17.exe"
+﻿#define BuiltExe "Winhance_Rust_Fase27.18.exe"
 ; The installed name never changes, so shortcuts keep working after an update.
 #define AppExe "Winhance_Energia.exe"
 [Setup]
 AppId=renafcampos27.WinhanceEnergy
 AppName=Winhance Energia (renafcampos27)
-AppVersion=26.06.12.27.17
+AppVersion=26.06.12.27.18
 AppPublisher=renafcampos27
 AppPublisherURL=https://github.com/renafcampos27/Winhance
 AppUpdatesURL=https://github.com/renafcampos27/Winhance/releases
@@ -12,8 +12,8 @@ DefaultDirName={localappdata}\Programs\Winhance-Energy
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\artifacts\stage27.17
-OutputBaseFilename=Instalar_Winhance_Rust_Fase27.17
+OutputDir=..\artifacts\stage27.18
+OutputBaseFilename=Instalar_Winhance_Rust_Fase27.18
 SetupIconFile=..\src\Winhance.Rust.Power\src\shell\winhance.ico
 UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
@@ -25,7 +25,7 @@ Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 [Tasks]
 Name: "startup"; Description: "Iniciar na área de notificação ao entrar no Windows e migrar o atalho anterior do Winhance"
 [Files]
-Source: "..\artifacts\stage27.17\{#BuiltExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+Source: "..\artifacts\stage27.18\{#BuiltExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\Winhance Energia"; Filename: "{app}\{#AppExe}"
 [Run]
@@ -100,6 +100,7 @@ begin
     30: Result := '27.14';
     31: Result := '27.15';
     32: Result := '27.16';
+    33: Result := '27.17';
   else
     Result := '';
   end;

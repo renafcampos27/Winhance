@@ -1596,12 +1596,12 @@ mod tests {
                 card.title
             );
         }
+        // The option is only there on a PC that has OneDrive.
         app.search = "drive".into();
-        assert!(
-            cards(&build(&app))
-                .iter()
-                .any(|c| c.title.contains("OneDrive"))
-        );
+        let found = build(&app);
+        let found = cards(&found).iter().any(|c| c.title.contains("OneDrive"));
+        let mut options = tweaks::all().iter();
+        assert_eq!(found, options.any(|t| t.title.contains("OneDrive")));
     }
     #[test]
     fn a_plan_counts_as_active_while_its_values_are_checked() {

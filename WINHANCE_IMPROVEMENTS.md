@@ -861,3 +861,23 @@ Not verified: pressing the arrow with the real window. It uses the same way to s
 Copies in Downloads
 - Winhance_Rust_Fase27.17.exe, SHA-256 C45498393554328F44FBAC756D2D5863CF11AAFB78F85DD5F6BED4ED935383D9
 - Instalar_Winhance_Rust_Fase27.17.exe, SHA-256 9F48E54361BAF92BF1AF329C146A8620A5FC8F63F5E016F22EE893C3F66D9C22
+
+### Rust stage 27.18 · Options that write the rules Windows reads · 2 January 2027
+
+The rules that the app writes were compared with the policy definitions that come with Windows. Some had no effect.
+
+- **"Notificações de atualização" works.** It wrote a value that Windows does not know and never set the level, and its "off" was the usual behaviour of Windows. Off now hides the notices of Windows Update except those about a restart (SetUpdateNotificationLevel and UpdateNotificationLevel, both 1). On removes the rule.
+- **The five options of Paint use the key that Windows reads**, Microsoft\Windows\CurrentVersion\Policies\Paint.
+- **"Conectores de agente de IA" uses the official rule**, ConfigureAgentConnectors.
+- **Four options are only shown when this Windows knows their rule**: the agent workspaces, the remote agent connectors, the access to generative AI and the second option about Recall snapshots. Windows lists the rules that it obeys below PolicyManager\default. The option with the official rule for the snapshots (DisableAIDataAnalysis) now has the name that says so.
+- **Options of Edge, Paint and OneDrive are only shown while the program is installed.** After installing one, they are there the next time the window opens.
+
+Checked: 238 Rust test runs passed (16, 61 and 161). The new test of the rules fails with the old list. States read from this Windows before and after: 22 options left out and two states corrected, nothing else. The tab "Inteligência artificial" went from 42 to 21 options, and with Edge and OneDrive pretended their options came back. Isolated installer 14 of 14, window checks 127 of 128 in the full run, and the one that failed (see below) passed in 3 of 3 repeats alone. The window opens as fast as before (0.34 and 0.33 seconds in the middle).
+
+One click check failed now and then, with 27.17 too. Simulated changes are not written, so a message of the running icon that makes the window read Windows again takes them back (9 of 9 when provoked). 321 clicks in a row lost none.
+
+Not verified: the corrected rules on the real Windows, because they change settings of the person. Paint and Edge are not installed on this PC. Two rules of Paint (DisableGenerativeErase and DisableRemoveBackground) are not in the definitions of Windows. The rules of Office do not come with Windows and were not compared. Stage 27.18 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.18.exe, SHA-256 CE88AC3A488DBB4DD2F446FFBFB9803AADE070527E9B7732B953F301B3573FE2
+- Instalar_Winhance_Rust_Fase27.18.exe, SHA-256 B5B3449A632A7978452C60E3DC1C08832F6B90DC85B044CFC631BFCD09754793

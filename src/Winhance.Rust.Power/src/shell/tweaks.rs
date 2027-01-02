@@ -163,6 +163,12 @@ pub struct Tweak {
     builds: Vec<(u32, u32)>,
     #[serde(default)]
     revision: u32,
+    /// Name of the rule that this Windows has to know, such as WindowsAI\\DisableClickToDo.
+    #[serde(default)]
+    rule: String,
+    /// The option only matters while this program is installed.
+    #[serde(default)]
+    app: String,
 }
 
 fn everything() -> &'static [Tweak] {
@@ -172,16 +178,49 @@ fn everything() -> &'static [Tweak] {
     })
 }
 /// Only the options that exist in this version of Windows.
-pub fn all() -> &'static [&'static Tweak] {
+fn known() -> &'static [&'static Tweak] {
     static HERE: OnceLock<Vec<&'static Tweak>> = OnceLock::new();
     HERE.get_or_init(|| {
         let (build, revision) = version();
-        let fits = |t: &&Tweak| t.fits(build, revision) && t.present();
+        let fits = |t: &&Tweak| t.fits(build, revision) && t.ruled() && t.present();
         everything().iter().filter(fits).collect()
     })
 }
+/// The options to show: those of programs that are not installed are left out.
+pub fn all() -> &'static [&'static Tweak] {
+    static SHOWN: OnceLock<Vec<&'static Tweak>> = OnceLock::new();
+    SHOWN.get_or_init(|| {
+        let programs: HashMap<&str, bool> = PROGRAMS.map(|app| (app, installed(app))).into();
+        let shown = |t: &&&Tweak| programs.get(&*t.app).is_none_or(|here| *here);
+        known().iter().filter(shown).copied().collect()
+    })
+}
+/// The administrator side may run as somebody else, who has other programs.
 pub fn find(id: &str) -> Option<&'static Tweak> {
-    all().iter().find(|tweak| tweak.id == id).copied()
+    known().iter().find(|tweak| tweak.id == id).copied()
+}
+const PROGRAMS: [&str; 3] = ["edge", "onedrive", "paint"];
+fn installed(app: &str) -> bool {
+    let file = |root: &str, path: &str| {
+        std::env::var_os(root).is_some_and(|root| std::path::Path::new(&root).join(path).exists())
+    };
+    match app {
+        "edge" => {
+            let path = r"Microsoft\Edge\Application\msedge.exe";
+            file("ProgramFiles(x86)", path) || file("ProgramFiles", path)
+        }
+        "onedrive" => {
+            file("LOCALAPPDATA", r"Microsoft\OneDrive\OneDrive.exe")
+                || file("ProgramFiles", r"Microsoft OneDrive\OneDrive.exe")
+                || file("ProgramFiles(x86)", r"Microsoft OneDrive\OneDrive.exe")
+        }
+        "paint" => {
+            let packages = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+            let paint = |name: &String| name.starts_with("Microsoft.Paint_");
+            Hive::User.subkeys(packages).iter().any(paint)
+        }
+        _ => true,
+    }
 }
 fn version() -> (u32, u32) {
     let key = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
@@ -203,6 +242,11 @@ impl Tweak {
             || self.builds.iter().any(|(low, high)| {
                 (*low..=*high).contains(&build) && (build > *low || revision >= self.revision)
             })
+    }
+    /// Windows keeps the list of every rule that it obeys.
+    fn ruled(&self) -> bool {
+        let list = r"HKLM\SOFTWARE\Microsoft\PolicyManager\default";
+        self.rule.is_empty() || Hive::User.exists(&format!(r"{list}\{}", self.rule))
     }
     /// Services, tasks and devices that this PC does not have are left out.
     fn present(&self) -> bool {
@@ -1679,6 +1723,43 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn rules_are_the_ones_that_windows_reads() {
+        let tweak = |id: &str| everything().iter().find(|t| t.id == id).unwrap();
+        let paint: Vec<_> = everything().iter().filter(|t| t.app == "paint").collect();
+        assert_eq!(paint.len(), 5);
+        for step in paint.iter().flat_map(|t| &t.states).flat_map(|s| &s.steps) {
+            let key = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint";
+            assert_eq!(step.key, key);
+        }
+        // Without the level, Windows goes on with its usual notices.
+        let notices = tweak("updates-notification-level");
+        let area = Area::new("notices");
+        let hive = &area.0;
+        let key = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+        assert_eq!(notices.state_in(hive), Some(1));
+        run_all(hive, &[(notices, 0)]).unwrap();
+        for name in ["SetUpdateNotificationLevel", "UpdateNotificationLevel"] {
+            assert_eq!(hive.value(key, name), Some(Value::Number(1)));
+        }
+        assert_eq!(notices.state_in(hive), Some(0));
+        run_all(hive, &[(notices, 1)]).unwrap();
+        assert_eq!(hive.value(key, "UpdateNotificationLevel"), None);
+    }
+
+    #[test]
+    fn options_need_a_rule_and_a_program_that_exist() {
+        let mut ruled = everything().iter().filter(|t| !t.rule.is_empty());
+        assert!(ruled.all(|t| t.ruled() || find(&t.id).is_none()));
+        let shown = |t: &Tweak| all().iter().any(|other| other.id == t.id);
+        for tweak in everything().iter().filter(|t| !t.app.is_empty()) {
+            assert!(PROGRAMS.contains(&&*tweak.app), "{}", tweak.id);
+            let here = find(&tweak.id).is_some();
+            assert_eq!(shown(tweak), here && installed(&tweak.app), "{}", tweak.id);
+        }
+        assert!(installed("") && known().len() >= all().len());
+    }
+
     #[test]
     fn this_windows_can_be_read() {
         let now = States::read();
