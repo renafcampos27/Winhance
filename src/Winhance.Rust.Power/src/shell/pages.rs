@@ -1030,7 +1030,9 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
     let saving = data.plan(plan).is_some_and(|plan| plan.saving);
     let advised = !(saving && entry.for_performance());
     let recommended = advised && matches(setting, entry.recommended);
-    let default = matches(setting, entry.default);
+    // One list for all plans was wrong in up to 22 of 38 settings.
+    let original = data.defaults.get(setting.id).copied().unwrap_or([None; 2]);
+    let default = matches(setting, original);
     if entry.choice {
         pills.push((Tone::Accent, "Preferência"));
     }
@@ -1052,13 +1054,7 @@ fn setting_card(plan: Guid, setting: &Setting, entry: &'static Entry, data: &Sna
             entry.recommended,
             "recomendado",
         ),
-        (
-            "\u{E7A7}",
-            Tone::Plain,
-            default,
-            entry.default,
-            "predefinido",
-        ),
+        ("\u{E7A7}", Tone::Plain, default, original, "predefinido"),
     ] {
         if tone == Tone::Good && !advised {
             continue;
@@ -1711,6 +1707,41 @@ mod tests {
         app.search.clear();
         app.data.tweaks = Default::default();
         assert!(matches!(build(&app).as_slice(), [Item::Empty(text)] if text.contains("alterada")));
+    }
+    #[test]
+    fn the_default_is_the_one_of_windows_for_this_plan() {
+        let mut data = sample();
+        let plan = data.editing.unwrap();
+        let entry = catalog::find("power-button-action").unwrap();
+        let setting = |value| Setting {
+            id: &entry.id,
+            title: &entry.title,
+            ac: Some(value),
+            dc: Some(value),
+            modes: entry.options.clone(),
+        };
+        let look = |data: &Snapshot, value: u32| {
+            let card = setting_card(plan, &setting(value), entry, data);
+            let pill = card.pills.iter().any(|(_, text)| *text == "Predefinição");
+            let arrow = card
+                .controls
+                .into_iter()
+                .find(|c| c.name.contains("predefinido"));
+            (pill, arrow)
+        };
+        // Windows starts with Suspender here. The list of the app said Encerrar.
+        data.defaults.insert(&entry.id, [Some(1), Some(1)]);
+        let (pill, arrow) = look(&data, 1);
+        assert!(pill && !arrow.unwrap().enabled);
+        let (pill, arrow) = look(&data, 3);
+        let arrow = arrow.unwrap();
+        assert!(!pill && arrow.enabled && arrow.name.contains("Suspender"));
+        let wanted = Cmd::Suggested(plan, &entry.id, [Some(1), Some(1)]);
+        assert_eq!(arrow.cmd, wanted);
+        // Without an answer of Windows nothing is offered.
+        data.defaults.clear();
+        let (pill, arrow) = look(&data, 3);
+        assert!(!pill && arrow.is_none());
     }
     #[test]
     fn a_saving_plan_gets_no_advice_for_speed() {

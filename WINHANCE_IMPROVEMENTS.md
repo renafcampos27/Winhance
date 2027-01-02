@@ -846,3 +846,18 @@ Not verified: pulling the charger out and in with this version, the balanced pla
 Copies in Downloads
 - Winhance_Rust_Fase27.16.exe, SHA-256 79CA5719ADD14EA3AA3C894AB621DC286240862659EBB13C63A36009A8218DD5
 - Instalar_Winhance_Rust_Fase27.16.exe, SHA-256 72E829B364CA0AFA6C8631DECB46134A2E3CC01F8A172184EB971E1D2F77BD7B
+
+### Rust stage 27.17 · The defaults of the power settings come from Windows · 2 January 2027
+
+The app had one list of defaults for every plan. Windows has others for each kind of plan, and the maker of the PC can change them. So the arrow "usar o valor predefinido" wrote values that are not those of Windows, and the label "Predefinição" was missing on many settings that still had theirs.
+
+- **Each plan shows its own defaults**, as Windows gives them with its own function (PowerReadACDefaultIndex and PowerReadDCDefaultIndex). A plan with another name has those of its kind. Where Windows gives no answer, no arrow is offered.
+- Saved values do not change by this. Only the label and what the arrow would write are different.
+
+Checked: every default that the window shows for the three plans of the person, against the answer of Windows: 59 of 114 right with 27.16, 114 of 114 now. 229 Rust test runs passed (15, 58 and 156), isolated installer 14 of 14. The window opens about as fast as before (0.31 and 0.33 seconds in the middle of nine, the ranges overlap).
+
+Not verified: pressing the arrow with the real window. It uses the same way to save as before. Stage 27.17 was not installed.
+
+Copies in Downloads
+- Winhance_Rust_Fase27.17.exe, SHA-256 C45498393554328F44FBAC756D2D5863CF11AAFB78F85DD5F6BED4ED935383D9
+- Instalar_Winhance_Rust_Fase27.17.exe, SHA-256 9F48E54361BAF92BF1AF329C146A8620A5FC8F63F5E016F22EE893C3F66D9C22

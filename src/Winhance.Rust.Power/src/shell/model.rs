@@ -40,6 +40,8 @@ pub struct Snapshot {
     /// The plan shown on the Energia and Processador pages.
     pub editing: Option<Guid>,
     pub settings: Vec<Setting>,
+    /// What Windows starts with in a plan of that kind.
+    pub defaults: power::Defaults,
     pub saved: Saved,
     pub system: Vec<system::State>,
     /// Privacy and Customize options.
@@ -250,6 +252,7 @@ impl Snapshot {
             plans,
             editing,
             settings: editing.map(power::fields).unwrap_or_default(),
+            defaults: editing.map(power::defaults).unwrap_or_default(),
             saved: editing
                 .and_then(|id| power::saved(&prefs, id).ok())
                 .unwrap_or_default(),

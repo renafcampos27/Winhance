@@ -14,6 +14,7 @@ pub struct Entry {
     pub options: Vec<(u32, String)>,
     /// Plugged in, on battery.
     pub recommended: [Option<u32>; 2],
+    /// Only used for the options of the whole PC. Windows says it for those of a plan.
     pub default: [Option<u32>; 2],
     pub choice: bool,
     pub battery: bool,

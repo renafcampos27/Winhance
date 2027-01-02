@@ -24,6 +24,35 @@ pub fn read(scheme: Guid, subgroup: Guid, setting: Guid, ac: bool) -> Result<u32
     Ok(value)
 }
 
+/// What Windows itself starts with, for plans of this kind: 0 saves power, 1 is for
+/// performance and 2 is balanced. It already has the values that the maker of the PC chose.
+pub fn default(kind: u32, subgroup: Guid, setting: Guid, ac: bool) -> Option<u32> {
+    let kind: Guid = match kind {
+        0 => "a1841308-3541-4fab-bc81-f71556f20b4a",
+        1 => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        2 => "381b4222-f694-41f0-9685-ff5bb260df2e",
+        _ => return None,
+    }
+    .parse()
+    .ok()?;
+    let read = if ac {
+        PowerReadACDefaultIndex
+    } else {
+        PowerReadDCDefaultIndex
+    };
+    let mut value = 0;
+    let code = unsafe {
+        read(
+            null_mut(),
+            &kind.windows(),
+            &subgroup.windows(),
+            &setting.windows(),
+            &mut value,
+        )
+    };
+    (code == 0).then_some(value)
+}
+
 #[repr(C)]
 pub struct Request {
     subgroup: Guid,

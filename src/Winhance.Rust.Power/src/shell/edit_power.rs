@@ -145,6 +145,55 @@ pub fn fields(plan: Guid) -> Vec<Setting> {
         .filter_map(|entry| read_setting(plan, entry, battery))
         .collect()
 }
+/// Charger and battery, for each setting.
+pub type Defaults = std::collections::HashMap<&'static str, [Option<u32>; 2]>;
+/// The defaults of Windows for this plan. They differ between the kinds of plans, and a
+/// copy with another name has those of its kind. They do not change while the app runs.
+pub fn defaults(plan: Guid) -> Defaults {
+    static KNOWN: std::sync::Mutex<Vec<(u32, Defaults)>> = std::sync::Mutex::new(Vec::new());
+    let Some(kind) = personality(plan) else {
+        return Defaults::new();
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, values)) = known.iter().find(|(known, _)| *known == kind) {
+        return values.clone();
+    }
+    let values = defaults_of(kind);
+    known.push((kind, values.clone()));
+    values
+}
+fn defaults_of(kind: u32) -> Defaults {
+    let of = |id: &str| -> Option<[Option<u32>; 2]> {
+        let rule = field(id).ok()?;
+        let (group, setting) = (rule.subgroup.parse().ok()?, rule.setting.parse().ok()?);
+        let side = |ac| winhance_power::values::default(kind, group, setting, ac);
+        Some([side(true), side(false)])
+    };
+    crate::catalog::per_plan()
+        .filter_map(|entry| Some((&*entry.id, of(&entry.id)?)))
+        .collect()
+}
+
+#[test]
+fn windows_has_other_defaults_for_each_kind_of_plan() {
+    let [saver, fast, balanced] = [0, 1, 2].map(defaults_of);
+    // Every Windows has these, and they say what each kind is for.
+    let of = |list: &Defaults, id: &str| list[id].map(|value| value.expect("a default"));
+    assert!(of(&saver, "power-display-timeout")[1] < of(&fast, "power-display-timeout")[1]);
+    assert_eq!(of(&balanced, "processor-max-state"), [100, 100]);
+    let differ = |a: &Defaults, b: &Defaults| a.iter().filter(|(id, v)| b[*id] != **v).count();
+    assert!(differ(&saver, &balanced) > 3 && differ(&fast, &balanced) > 3);
+    // Each of them has a name in its list, so that the page can show it.
+    for list in [&saver, &fast, &balanced] {
+        for entry in crate::catalog::per_plan().filter(|entry| !entry.options.is_empty()) {
+            for value in list[&*entry.id].into_iter().flatten() {
+                let named = entry.options.iter().any(|(known, _)| *known == value);
+                assert!(named, "{} starts with {value}", entry.id);
+            }
+        }
+    }
+    assert!(defaults_of(9).values().all(|both| *both == [None, None]));
+}
 pub fn battery_present() -> bool {
     has_battery()
 }
